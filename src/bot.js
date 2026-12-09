@@ -24,6 +24,10 @@ if (!config.BOT_TOKEN) {
   process.exit(1);
 }
 
+process.on('unhandledRejection', (reason) => {
+  logger.error(`Unhandled rejection: ${reason?.stack || reason}`);
+});
+
 const bot = new Telegraf(config.BOT_TOKEN);
 let webServerInstance = null;
 

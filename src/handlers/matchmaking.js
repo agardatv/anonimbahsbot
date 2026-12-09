@@ -104,8 +104,18 @@ const handleQuickMatch = async (bot, ctx) => {
 
   if (result.status === 'MATCHED') {
     const topic = await models.getTopicById(result.topicId);
-    if (!topic) {
-      return ctx.answerCbQuery('Mavzu topilmadi.', { show_alert: true });
+    if (!topic || !topic.is_active) {
+      // Raqib navbatdan allaqachon olingan edi: u jimgina yo'qolib qolmasligi uchun xabar beramiz.
+      const opp = result.userFor.userId === Number(userId) ? result.userAgainst : result.userFor;
+      bot.telegram
+        .sendMessage(
+          opp.chatId,
+          "⚠️ Tanlangan mavzu endi mavjud emas, qidiruv bekor qilindi. Iltimos, qaytadan \"⚔️ Bahsga qo'shilish\" ni bosing."
+        )
+        .catch(() => {});
+      return ctx.answerCbQuery('Mavzu topilmadi yoki o\'chirilgan. Qayta urinib ko\'ring.', {
+        show_alert: true
+      });
     }
     await ctx.answerCbQuery('⚡ Tezkor raqib topildi!');
     await ctx.editMessageText('⚡ Tezkor bahs: raqib topildi! Bahs boshlanmoqda...').catch(() => {});

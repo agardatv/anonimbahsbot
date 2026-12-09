@@ -13,6 +13,7 @@ const lobbies = new Map();
 const activeMatches = new Map();
 
 const LOBBY_EXPIRY_MS = 15 * 60 * 1000;
+const FINISHED_MATCH_TTL_MS = 30 * 60 * 1000;
 let wsBroadcaster = null;
 
 const setWsBroadcaster = (fn) => {
@@ -164,12 +165,20 @@ const startGroupMatch = (bot, lobbyId, bypassSizeCheck) => {
           text: '⚡ Oxirgi 15 soniya! Yakuniy fikrlaringizni yozing!'
         });
       },
-      onEnd: () => finishGroupMatch(bot, matchId)
+      onEnd: () =>
+        finishGroupMatch(bot, matchId).catch((err) => {
+          logger.error(`finishGroupMatch kutilmagan xatolik: ${err.message}`);
+        })
     },
     durationMs
   );
 
   return { ok: true, match };
+};
+
+const scheduleMatchCleanup = (matchId) => {
+  const t = setTimeout(() => activeMatches.delete(matchId), FINISHED_MATCH_TTL_MS);
+  t.unref?.();
 };
 
 const getMatch = (matchId) => activeMatches.get(matchId) ?? null;
@@ -204,6 +213,7 @@ const forceCloseGroupMatch = async (bot, matchId) => {
   };
   match.verdict = stopVerdict;
   emitMatchEvent(matchId, 'match_finished', { verdict: stopVerdict });
+  scheduleMatchCleanup(matchId);
 
   try {
     await bot.telegram.sendMessage(
@@ -288,6 +298,7 @@ const finishGroupMatch = async (bot, matchId) => {
     };
     match.verdict = emptyVerdict;
     emitMatchEvent(matchId, 'match_finished', { verdict: emptyVerdict });
+    scheduleMatchCleanup(matchId);
     models.saveGroupDebate(match, emptyVerdict).catch((err) => {
       logger.error(`Guruh bahsini saqlashda xatolik: ${err.message}`);
     });
@@ -312,6 +323,7 @@ const finishGroupMatch = async (bot, matchId) => {
   const verdict = await aiJudge.evaluateDebate(match.topic.title, aiMessages);
   match.verdict = verdict;
   emitMatchEvent(matchId, 'match_finished', { verdict });
+  scheduleMatchCleanup(matchId);
 
   const s = settingsManager.getSettings();
   const forOutcome = verdict.winner === 'FOR' ? 'WIN' : verdict.winner === 'AGAINST' ? 'LOSS' : 'DRAW';
@@ -323,6 +335,14 @@ const finishGroupMatch = async (bot, matchId) => {
     againstOutcome === 'WIN' ? s.eloWin : againstOutcome === 'LOSS' ? s.eloLoss : s.eloDraw;
 
   const updatePlayer = async (p, outcome, elo) => {
+    try {
+      await updatePlayerInner(p, outcome, elo);
+    } catch (err) {
+      logger.error(`Guruh o'yinchisi statistikasini yangilashda xatolik (${p.id}): ${err.message}`);
+    }
+  };
+
+  const updatePlayerInner = async (p, outcome, elo) => {
     const u = await models.registerOrGetUser(p.id, p.username, p.name);
     const statRes = await models.updateUserStatsAfterDebate(u.user_id, outcome, elo);
     if (statRes?.questCompletedNow) {

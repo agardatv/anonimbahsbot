@@ -185,7 +185,11 @@ const startDebate = async (bot, userFor, userAgainst, topic) => {
           safeSendMessage(bot, session.userForId, warnText, { parse_mode: 'HTML' });
           safeSendMessage(bot, session.userAgainstId, warnText, { parse_mode: 'HTML' });
         },
-        onEnd: () => finishDebate(bot, sessionId)
+        onEnd: () =>
+          finishDebate(bot, sessionId).catch((err) => {
+            logger.error(`finishDebate kutilmagan xatolik: ${err.message}`);
+            cleanupSessionState(sessionId);
+          })
       },
       durationMs
     );
@@ -197,6 +201,11 @@ const startDebate = async (bot, userFor, userAgainst, topic) => {
   } catch (err) {
     logger.error(`Bahsni boshlashda xatolik: ${err.message}`);
     cleanupSessionState(sessionId);
+    const failText = '⚠️ Bahsni boshlashda texnik xatolik yuz berdi. Iltimos, qaytadan urinib ko\'ring.';
+    await Promise.all([
+      safeSendMessage(bot, userFor.userId, failText),
+      safeSendMessage(bot, userAgainst.userId, failText)
+    ]);
   }
 };
 
@@ -332,6 +341,7 @@ const handleRelayMessage = async (bot, ctx) => {
   }
 
   session.lastMessageAt[uidKey] = now;
+  session.toxicWarnings[uidKey] = 0;
   const role = getUserRole(session, userId);
   const opponentId = getOpponentId(session, userId);
 
@@ -585,11 +595,8 @@ const finishDebate = async (bot, sessionId) => {
     };
 
     try {
-      await Promise.all([
-        models.updateUserStatsAfterDebate(session.userForId, 'DRAW', 0),
-        models.updateUserStatsAfterDebate(session.userAgainstId, 'DRAW', 0),
-        models.completeDebateSession(sessionId, 'NO_ACTIVITY', emptyVerdict, session.messages)
-      ]);
+      // Faollik bo'lmagan bahs statistikaga (durang/kunlik vazifa) hisoblanmaydi.
+      await models.completeDebateSession(sessionId, 'NO_ACTIVITY', emptyVerdict, session.messages);
       cleanupSessionState(sessionId);
       const msg =
         '⏰ <b>Vaqt tugadi!</b>\n\n' +

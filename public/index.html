@@ -124,6 +124,7 @@
       var voiceConnected = false;
       var isMuted = false;
       var peerConnections = {};
+      var pendingIce = {};
       var voicePeerInfo = {};
 
       var iceConfig = {
@@ -160,7 +161,8 @@
       };
 
       ws.onmessage = function (ev) {
-        var data = JSON.parse(ev.data);
+        var data;
+        try { data = JSON.parse(ev.data); } catch (e) { return; }
         var p = data.payload || {};
 
         if (data.type === 'error_msg') {
@@ -258,18 +260,35 @@
         if (data.type === 'webrtc_answer') {
           var pc = peerConnections[p.fromUserId];
           if (pc && p.sdp) {
-            pc.setRemoteDescription(new RTCSessionDescription(p.sdp));
+            pc.setRemoteDescription(new RTCSessionDescription(p.sdp))
+              .then(function () { flushPendingIce(p.fromUserId); })
+              .catch(function () {});
           }
           return;
         }
 
         if (data.type === 'webrtc_ice') {
-          var pcIce = peerConnections[p.fromUserId];
-          if (pcIce && p.candidate) {
-            pcIce.addIceCandidate(new RTCIceCandidate(p.candidate));
+          if (p.candidate) {
+            var pcIce = peerConnections[p.fromUserId];
+            // Remote description o'rnatilmaguncha (yoki PC yaratilmaguncha) kandidatlar navbatda saqlanadi
+            if (pcIce && pcIce.remoteDescription) {
+              pcIce.addIceCandidate(new RTCIceCandidate(p.candidate)).catch(function () {});
+            } else {
+              (pendingIce[p.fromUserId] = pendingIce[p.fromUserId] || []).push(p.candidate);
+            }
           }
         }
       };
+
+      function flushPendingIce(uid) {
+        var pc = peerConnections[uid];
+        var list = pendingIce[uid];
+        if (!pc || !list) return;
+        delete pendingIce[uid];
+        list.forEach(function (c) {
+          pc.addIceCandidate(new RTCIceCandidate(c)).catch(function () {});
+        });
+      }
 
       function startCountdown() {
         if (timerInterval) clearInterval(timerInterval);
@@ -409,7 +428,7 @@
         renderVoicePeers();
         var pc = createPeerConnection(fromUserId, false);
         pc.setRemoteDescription(new RTCSessionDescription(sdp))
-          .then(function () { return pc.createAnswer(); })
+          .then(function () { flushPendingIce(fromUserId); return pc.createAnswer(); })
           .then(function (answer) {
             return pc.setLocalDescription(answer).then(function () {
               wsSend('webrtc_answer', { targetUserId: fromUserId, sdp: answer });
@@ -418,6 +437,7 @@
       }
 
       function closePeerConnection(uid) {
+        delete pendingIce[uid];
         if (peerConnections[uid]) {
           peerConnections[uid].close();
           delete peerConnections[uid];
@@ -450,6 +470,7 @@
             localStream = null;
           }
           Object.keys(peerConnections).forEach(closePeerConnection);
+          voicePeerInfo = {};
           voiceJoinBtn.textContent = '🔊 Qo\'shilish';
           voiceJoinBtn.className = 'btn-sm';
           voiceMuteBtn.style.display = 'none';

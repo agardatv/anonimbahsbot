@@ -6,6 +6,9 @@ const models = require('../database/models');
 const matchmaker = require('../services/matchmaker');
 const debateManager = require('../services/debateManager');
 const moderation = require('../utils/moderation');
+const adminHandler = require('./admin');
+
+const DUEL_TTL_MS = 30 * 60 * 1000;
 
 const awaitingTopicSuggestion = new Set();
 const pendingDuels = new Map();
@@ -30,6 +33,11 @@ const createDuelInvite = async (bot, ctx, topicId) => {
   const topic = await models.getTopicById(topicId);
   if (!topic) {
     return ctx.reply('⚠️ Mavzu topilmadi.');
+  }
+
+  const nowTs = Date.now();
+  for (const [id, d] of pendingDuels.entries()) {
+    if (nowTs - d.createdAt > DUEL_TTL_MS) pendingDuels.delete(id);
   }
 
   const duelId = crypto.randomBytes(6).toString('hex');
@@ -57,7 +65,8 @@ const createDuelInvite = async (bot, ctx, topicId) => {
 
 const handleDuelJoin = async (bot, ctx, duelId) => {
   const duel = pendingDuels.get(duelId);
-  if (!duel) {
+  if (!duel || Date.now() - duel.createdAt > DUEL_TTL_MS) {
+    pendingDuels.delete(duelId);
     return ctx.reply('⚠️ Bu duel havolasi eskirgan yoki allaqachon ishlatilgan.');
   }
   if (Number(ctx.from.id) === duel.creatorId) {
@@ -73,6 +82,10 @@ const handleDuelJoin = async (bot, ctx, duelId) => {
   }
 
   pendingDuels.delete(duelId);
+
+  // Ikkala ishtirokchi ham navbatda qolib ketmasligi kerak (aks holda ikkinchi marta match bo'lib qolardi)
+  matchmaker.leaveQueue(duel.creatorId);
+  matchmaker.leaveQueue(ctx.from.id);
 
   const creatorEntry = {
     userId: duel.creatorId,
@@ -147,6 +160,16 @@ const registerStartHandlers = (bot) => {
   });
 
   bot.command('cancel', (ctx) => {
+    // Admin kutish holatlari (broadcast / yangi mavzu / tahrirlash) ham shu yerda bekor qilinadi,
+    // aks holda keyingi oddiy xabar barcha foydalanuvchilarga e'lon sifatida ketib qolishi mumkin.
+    if (
+      adminHandler.isAwaitingBroadcast(ctx.from.id) ||
+      adminHandler.isAwaitingNewTopic(ctx.from.id) ||
+      adminHandler.isAwaitingTopicEdit(ctx.from.id)
+    ) {
+      adminHandler.clearAdminInputStates(ctx.from.id);
+      return ctx.reply('❌ Admin amali bekor qilindi.');
+    }
     if (isAwaitingTopicSuggestion(ctx.from.id)) {
       clearTopicSuggestionState(ctx.from.id);
       return ctx.reply('❌ Mavzu taklif qilish bekor qilindi.', {

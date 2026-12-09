@@ -4,7 +4,7 @@
   "description": "Anonim Bahs Arenasi - Anonymous 1v1 & Group Team Mini App Debate Bot with Team Voice Chat, AI Judge & MongoDB (Node.js 24+)",
   "main": "src/bot.js",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=18.17.0"
   },
   "scripts": {
     "start": "node src/bot.js",

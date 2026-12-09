@@ -91,9 +91,15 @@ const setDebateDurationSec = async (sec) => {
 };
 
 const setEloRewards = async (win, loss, draw) => {
-  state.eloWin = Math.round(Number(win));
-  state.eloLoss = Math.round(Number(loss));
-  state.eloDraw = Math.round(Number(draw));
+  const w = Math.round(Number(win));
+  const l = Math.round(Number(loss));
+  const d = Math.round(Number(draw));
+  if (![w, l, d].every(Number.isFinite)) {
+    throw new Error("ELO qiymatlari son bo'lishi kerak");
+  }
+  state.eloWin = w;
+  state.eloLoss = l;
+  state.eloDraw = d;
   await Promise.all([
     saveSetting('elo_win', state.eloWin),
     saveSetting('elo_loss', state.eloLoss),
@@ -103,6 +109,9 @@ const setEloRewards = async (win, loss, draw) => {
 };
 
 const setTeamLimits = async (minSize, maxSize) => {
+  if (!Number.isFinite(Number(minSize)) || !Number.isFinite(Number(maxSize))) {
+    throw new Error("Jamoa limitlari son bo'lishi kerak");
+  }
   const minV = Math.max(1, Math.min(10, Math.round(Number(minSize))));
   const maxV = Math.max(minV, Math.min(15, Math.round(Number(maxSize))));
   state.minTeamSize = minV;

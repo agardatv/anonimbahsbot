@@ -411,26 +411,30 @@ const handleBroadcastInput = async (bot, ctx) => {
 
   clearAdminInputStates(userId);
   const userIds = await models.getAllActiveUserIds();
-  let sent = 0;
-  let failed = 0;
   const msgText = `📢 <b>ARENA E'LONI</b>\n\n${moderation.escapeHtml(text)}`;
+  const adminChatId = ctx.chat.id;
 
   await ctx.reply(`⏳ ${userIds.length} ta foydalanuvchiga e'lon yuborilmoqda...`);
 
-  for (const targetId of userIds) {
-    try {
-      await bot.telegram.sendMessage(targetId, msgText, { parse_mode: 'HTML' });
-      sent += 1;
-    } catch {
-      failed += 1;
+  // Telegraf handler timeout (90s) ga tushmaslik uchun fonda ishlaydi.
+  (async () => {
+    let sent = 0;
+    let failed = 0;
+    for (const targetId of userIds) {
+      try {
+        await bot.telegram.sendMessage(targetId, msgText, { parse_mode: 'HTML' });
+        sent += 1;
+      } catch {
+        failed += 1;
+      }
+      await delay(40);
     }
-    await delay(40);
-  }
-
-  await ctx.reply(
-    `✅ <b>E'lon yakunlandi!</b>\n\n• Yetkazildi: <b>${sent}</b>\n• Xatolik: <b>${failed}</b>`,
-    { parse_mode: 'HTML' }
-  );
+    await bot.telegram.sendMessage(
+      adminChatId,
+      `✅ <b>E'lon yakunlandi!</b>\n\n• Yetkazildi: <b>${sent}</b>\n• Xatolik: <b>${failed}</b>`,
+      { parse_mode: 'HTML' }
+    );
+  })().catch((err) => logger.error(`Broadcast xatolik: ${err.message}`));
   return true;
 };
 
@@ -486,8 +490,21 @@ const handleTopicEditInput = async (ctx) => {
     return true;
   }
 
+  if (text.length < 5 || text.length > 200) {
+    await ctx.reply("⚠️ Mavzu 5 dan 200 belgigacha bo'lishi kerak (yoki /cancel).");
+    return true;
+  }
+
   clearAdminInputStates(userId);
-  await models.updateTopicTitle(topicId, text);
+  try {
+    await models.updateTopicTitle(topicId, text);
+  } catch (err) {
+    if (err?.code === 11000) {
+      await ctx.reply('⚠️ Bunday nomli mavzu allaqachon mavjud.');
+      return true;
+    }
+    throw err;
+  }
   await ctx.reply(`✅ Mavzu #${topicId} yangilandi:\n📌 <i>${moderation.escapeHtml(text)}</i>`, {
     parse_mode: 'HTML'
   });
@@ -632,7 +649,8 @@ const registerAdminHandlers = (bot) => {
     }
     const targetId = Number(parts[1]);
     const newElo = Number(parts[2]);
-    await models.setUserElo(targetId, newElo);
+    const eloRes = await models.setUserElo(targetId, newElo);
+    if (!eloRes.matchedCount) return ctx.reply('⚠️ Bunday foydalanuvchi topilmadi.');
     logger.info(`Admin ${ctx.from.id} set ELO for ${targetId} to ${newElo}`);
     return ctx.reply(
       `✅ <code>${targetId}</code> uchun ELO <b>${Math.max(0, Math.round(newElo))}</b> ga o'zgartirildi.`,
@@ -646,7 +664,11 @@ const registerAdminHandlers = (bot) => {
     if (parts.length < 6) {
       return ctx.reply('Foydalanish: /setstats <user_id> <wins> <losses> <draws> <elo>');
     }
-    await models.setUserFullStats(parts[1], parts[2], parts[3], parts[4], parts[5]);
+    if (parts.slice(1, 6).some((p) => Number.isNaN(Number(p)))) {
+      return ctx.reply('⚠️ Barcha qiymatlar son bo\'lishi kerak.');
+    }
+    const res = await models.setUserFullStats(parts[1], parts[2], parts[3], parts[4], parts[5]);
+    if (!res.matchedCount) return ctx.reply('⚠️ Bunday foydalanuvchi topilmadi.');
     return ctx.reply('✅ Foydalanuvchi statistikasi yangilandi.');
   });
 
@@ -664,6 +686,9 @@ const registerAdminHandlers = (bot) => {
     if (!isAdmin(ctx.from.id)) return;
     const parts = ctx.message.text.trim().split(/\s+/);
     if (parts.length < 4) return ctx.reply('Foydalanish: /setelorules <win> <loss> <draw>');
+    if (parts.slice(1, 4).some((p) => Number.isNaN(Number(p)))) {
+      return ctx.reply('⚠️ Qiymatlar son bo\'lishi kerak. Masalan: /setelorules 25 -15 5');
+    }
     await settingsManager.setEloRewards(parts[1], parts[2], parts[3]);
     return ctx.reply('✅ ELO qoidalari yangilandi.');
   });
@@ -672,6 +697,9 @@ const registerAdminHandlers = (bot) => {
     if (!isAdmin(ctx.from.id)) return;
     const parts = ctx.message.text.trim().split(/\s+/);
     if (parts.length < 3) return ctx.reply('Foydalanish: /setteam <min> <max>');
+    if (Number.isNaN(Number(parts[1])) || Number.isNaN(Number(parts[2]))) {
+      return ctx.reply('⚠️ Qiymatlar son bo\'lishi kerak. Masalan: /setteam 3 7');
+    }
     const s = await settingsManager.setTeamLimits(parts[1], parts[2]);
     return ctx.reply(`✅ Guruh jamoa limiti yangilandi: min ${s.minTeamSize}, max ${s.maxTeamSize}`);
   });
@@ -697,6 +725,8 @@ const registerAdminHandlers = (bot) => {
     logger.security(`Admin ${ctx.from.id} removed admin ${parts[1]}`);
     return ctx.reply(`✅ Admin olib tashlandi: <code>${parts[1]}</code>`, { parse_mode: 'HTML' });
   });
+
+  bot.action('noop_users_page', (ctx) => ctx.answerCbQuery());
 
   bot.action('admin_refresh', async (ctx) => {
     if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery("Ruxsat yo'q", { show_alert: true });

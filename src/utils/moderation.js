@@ -1,7 +1,10 @@
 'use strict';
 
 const TOXIC_PATTERNS = [
-  /\b(ahmoq|tentak|jinni|eshak|hayvon|it|cho'chqa|harom|iflos|maraz|qallob|lanati)\b/i,
+  // O'zbek tili qo'shimchali (ahmoqsan, ahmoqlar...), shuning uchun bu o'zaklar qo'shimchalari bilan ushlanadi
+  /\b(ahmoq|tentak|eshak|jinni|iflos|qallob|lanati)[a-z'ʻ’]*/i,
+  // Quyidagilar oddiy ma'noda ham ishlatiladi (hayvonlar, harom...), shuning uchun faqat butun so'z sifatida
+  /\b(hayvon|cho'chqa|harom|maraz)\b/i,
   /\b(suka|blya|blyat|nahuy|pizdec|pidar|gandon|mudak|debil|durak|urod)\b/i,
   /\b(fuck|shit|bitch|asshole|idiot|moron|stupid|retard)\b/i
 ];

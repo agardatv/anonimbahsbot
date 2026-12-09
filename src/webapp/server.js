@@ -171,6 +171,21 @@ const startWebAppServer = () => {
     ws.voiceActive = false;
     ws.voiceMuted = false;
     ws.clientIp = req?.socket?.remoteAddress || '';
+    // Reverse proxy (nginx/ngrok/cloudflared) ortida barcha ulanishlar loopback ko'rinadi:
+    // proxy sarlavhasi bor bo'lsa, so'rov tashqaridan kelgan deb hisoblanadi.
+    ws.viaProxy = Boolean(
+      req?.headers?.['x-forwarded-for'] || req?.headers?.forwarded || req?.headers?.['x-real-ip']
+    );
+
+    // Muhim: 'error' tinglovchisi bo'lmasa, maxPayload oshganda butun jarayon qulaydi.
+    ws.on('error', (err) => {
+      logger.warn(`WS xatolik (${ws.clientIp}): ${err.message}`);
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    });
 
     ws.on('message', (raw, isBinary) => {
       if (isBinary) return;
@@ -211,7 +226,7 @@ const startWebAppServer = () => {
             matchId = authRes.startParam.slice(6);
           }
         } else if (config.DEV_MODE && data.devUserId) {
-          if (!isLoopbackAddress(ws.clientIp)) {
+          if (ws.viaProxy || !isLoopbackAddress(ws.clientIp)) {
             logger.security(`Blocked non-loopback DEV_MODE auth attempt from ${ws.clientIp}`);
             return sendJson(ws, 'error_msg', {
               message: 'DEV_MODE faqat localhost (127.0.0.1) dan ruxsat etilgan.'
@@ -368,8 +383,11 @@ const startWebAppServer = () => {
     });
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
     server.listen(config.WEBAPP_PORT, () => {
+      server.removeListener('error', reject);
+      server.on('error', (err) => logger.error(`HTTP server xatolik: ${err.message}`));
       logger.info(`Mini App & Voice Signaling server ishga tushdi: ${config.WEBAPP_URL}`);
       resolve({ app, server, wss });
     });
