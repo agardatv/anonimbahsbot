@@ -241,7 +241,14 @@ const startWebAppServer = () => {
           });
         }
 
-        if (!matchId || !/^[a-f0-9]+$/.test(matchId)) {
+        if (!matchId) {
+          return sendJson(ws, 'error_msg', {
+            message:
+              "Bu Mini App faqat guruh bahsi ichida ochiladi. Telegram guruhida /newdebate buyrug'ini bering va bahs boshlangach, botdan kelgan tugma orqali kiring."
+          });
+        }
+
+        if (!/^[a-f0-9]+$/.test(matchId)) {
           return sendJson(ws, 'error_msg', { message: "Noto'g'ri bahs identifikatori." });
         }
 
