@@ -1,23 +1,23 @@
 'use strict';
 
-var fs = require('fs');
-var path = require('path');
+const fs = require('fs');
+const path = require('path');
 
-var logFilePath = path.resolve('./logs/app.log');
+const logFilePath = path.resolve('./logs/app.log');
 
-function ensureLogDir() {
-  var dir = path.dirname(logFilePath);
+const ensureLogDir = () => {
+  const dir = path.dirname(logFilePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-}
+};
 
-function writeLog(level, message) {
-  var line = '[' + new Date().toISOString() + '] [' + level + '] ' + String(message) + '\n';
+const writeLog = (level, message) => {
+  const line = `[${new Date().toISOString()}] [${level}] ${String(message)}\n`;
   try {
     ensureLogDir();
     fs.appendFileSync(logFilePath, line, 'utf8');
-  } catch (e) {
+  } catch {
     // Fallback to console only if filesystem is read-only
   }
   if (level === 'ERROR' || level === 'SECURITY') {
@@ -25,19 +25,11 @@ function writeLog(level, message) {
   } else {
     console.log(line.trim());
   }
-}
+};
 
 module.exports = {
-  info: function (msg) {
-    writeLog('INFO', msg);
-  },
-  warn: function (msg) {
-    writeLog('WARN', msg);
-  },
-  error: function (msg) {
-    writeLog('ERROR', msg);
-  },
-  security: function (msg) {
-    writeLog('SECURITY', msg);
-  }
+  info: (msg) => writeLog('INFO', msg),
+  warn: (msg) => writeLog('WARN', msg),
+  error: (msg) => writeLog('ERROR', msg),
+  security: (msg) => writeLog('SECURITY', msg)
 };

@@ -1,75 +1,51 @@
 'use strict';
 
-var config = require('../config');
+const config = require('../config');
 
-// Maps sessionId -> { warn60, warn15, endTimer }
-var sessionTimers = {};
+const sessionTimers = new Map();
 
-function startTimers(sessionId, callbacks, customDurationMs) {
+const clearTimers = (sessionId) => {
+  const entry = sessionTimers.get(sessionId);
+  if (!entry) return;
+  if (entry.warn60) clearTimeout(entry.warn60);
+  if (entry.warn15) clearTimeout(entry.warn15);
+  if (entry.endTimer) clearTimeout(entry.endTimer);
+  sessionTimers.delete(sessionId);
+};
+
+const startTimers = (sessionId, callbacks, customDurationMs) => {
   clearTimers(sessionId);
 
-  var totalMs = customDurationMs || config.DEBATE_DURATION_MS;
-  var warn60Delay = Math.max(1000, totalMs - 60000);
-  var warn15Delay = Math.max(1000, totalMs - 15000);
+  const totalMs = customDurationMs || config.DEBATE_DURATION_MS;
+  const warn60Delay = Math.max(1000, totalMs - 60000);
+  const warn15Delay = Math.max(1000, totalMs - 15000);
 
-  var warn60 = null;
-  if (totalMs > 70000) {
-    warn60 = setTimeout(function () {
-      if (typeof callbacks.onWarning60s === 'function') {
-        callbacks.onWarning60s();
-      }
-    }, warn60Delay);
-  }
+  const warn60 =
+    totalMs > 70000
+      ? setTimeout(() => callbacks.onWarning60s?.(), warn60Delay)
+      : null;
 
-  var warn15 = null;
-  if (totalMs > 25000) {
-    warn15 = setTimeout(function () {
-      if (typeof callbacks.onWarning15s === 'function') {
-        callbacks.onWarning15s();
-      }
-    }, warn15Delay);
-  }
+  const warn15 =
+    totalMs > 25000
+      ? setTimeout(() => callbacks.onWarning15s?.(), warn15Delay)
+      : null;
 
-  var endTimer = setTimeout(function () {
+  const endTimer = setTimeout(() => {
     clearTimers(sessionId);
-    if (typeof callbacks.onEnd === 'function') {
-      callbacks.onEnd();
-    }
+    callbacks.onEnd?.();
   }, totalMs);
 
-  sessionTimers[sessionId] = {
-    warn60: warn60,
-    warn15: warn15,
-    endTimer: endTimer
-  };
-}
+  sessionTimers.set(sessionId, { warn60, warn15, endTimer });
+};
 
-function clearTimers(sessionId) {
-  var entry = sessionTimers[sessionId];
-  if (!entry) {
-    return;
+const clearAllTimers = () => {
+  for (const sessionId of sessionTimers.keys()) {
+    clearTimers(sessionId);
   }
-  if (entry.warn60) {
-    clearTimeout(entry.warn60);
-  }
-  if (entry.warn15) {
-    clearTimeout(entry.warn15);
-  }
-  if (entry.endTimer) {
-    clearTimeout(entry.endTimer);
-  }
-  delete sessionTimers[sessionId];
-}
-
-function clearAllTimers() {
-  var ids = Object.keys(sessionTimers);
-  for (var i = 0; i < ids.length; i++) {
-    clearTimers(ids[i]);
-  }
-}
+};
 
 module.exports = {
-  startTimers: startTimers,
-  clearTimers: clearTimers,
-  clearAllTimers: clearAllTimers
+  startTimers,
+  clearTimers,
+  clearAllTimers
 };

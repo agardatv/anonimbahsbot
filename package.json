@@ -1,20 +1,20 @@
 {
   "name": "anonim-bahs-arenasi",
-  "version": "2.0.0",
-  "description": "Anonim Bahs Arenasi - Anonymous 1v1 & Group Team Mini App Debate Bot with Team Voice Chat & AI Judge",
+  "version": "2.5.0",
+  "description": "Anonim Bahs Arenasi - Anonymous 1v1 & Group Team Mini App Debate Bot with Team Voice Chat, AI Judge & MongoDB (Node.js 24+)",
   "main": "src/bot.js",
   "engines": {
-    "node": ">=12.22.3"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "start": "node src/bot.js",
     "seed": "node src/database/seed.js"
   },
   "dependencies": {
-    "dotenv": "^10.0.0",
-    "express": "^4.18.2",
-    "sqlite3": "^6.0.1",
-    "telegraf": "4.8.6",
-    "ws": "^7.5.10"
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mongodb": "^6.15.0",
+    "telegraf": "^4.16.3",
+    "ws": "^8.18.0"
   }
 }

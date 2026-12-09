@@ -1,56 +1,52 @@
 'use strict';
 
-var crypto = require('crypto');
-var querystring = require('querystring');
+const crypto = require('crypto');
 
-var MAX_AUTH_AGE_SEC = 86400; // 24 hours replay-attack window
+const MAX_AUTH_AGE_SEC = 86400; // 24 hours replay-attack window
 
 /**
  * Verifies Telegram Mini App initData using HMAC-SHA256,
  * constant-time comparison, and auth_date freshness check.
  */
-function verifyTelegramInitData(initData, botToken) {
+const verifyTelegramInitData = (initData, botToken) => {
   if (!initData || !botToken) {
     return { valid: false, reason: 'MISSING_DATA' };
   }
 
-  var parsed = querystring.parse(initData);
-  var hash = parsed.hash;
-  if (!hash || typeof hash !== 'string') {
+  const params = new URLSearchParams(initData);
+  const hash = params.get('hash');
+  if (!hash) {
     return { valid: false, reason: 'MISSING_HASH' };
   }
 
-  // Prevent replay attacks with expired initData
-  var authDate = Number(parsed.auth_date);
-  var nowSec = Math.floor(Date.now() / 1000);
-  if (!authDate || isNaN(authDate) || nowSec - authDate > MAX_AUTH_AGE_SEC) {
+  const authDate = Number(params.get('auth_date'));
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!authDate || Number.isNaN(authDate) || nowSec - authDate > MAX_AUTH_AGE_SEC) {
     return { valid: false, reason: 'EXPIRED_AUTH' };
   }
 
-  var keys = Object.keys(parsed).filter(function (k) {
-    return k !== 'hash';
-  });
-  keys.sort();
-
-  var dataCheckParts = [];
-  for (var i = 0; i < keys.length; i++) {
-    var key = keys[i];
-    dataCheckParts.push(key + '=' + parsed[key]);
+  const entries = [];
+  for (const [key, value] of params.entries()) {
+    if (key !== 'hash') {
+      entries.push([key, value]);
+    }
   }
-  var dataCheckString = dataCheckParts.join('\n');
+  entries.sort((a, b) => a[0].localeCompare(b[0]));
 
-  var secretKey = crypto
+  const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
+
+  const secretKey = crypto
     .createHmac('sha256', 'WebAppData')
     .update(botToken)
     .digest();
 
-  var computedHash = crypto
+  const computedHash = crypto
     .createHmac('sha256', secretKey)
     .update(dataCheckString)
     .digest('hex');
 
-  var hashBuf = Buffer.from(hash, 'hex');
-  var computedBuf = Buffer.from(computedHash, 'hex');
+  const hashBuf = Buffer.from(hash, 'hex');
+  const computedBuf = Buffer.from(computedHash, 'hex');
   if (
     hashBuf.length !== computedBuf.length ||
     !crypto.timingSafeEqual(hashBuf, computedBuf)
@@ -58,26 +54,27 @@ function verifyTelegramInitData(initData, botToken) {
     return { valid: false, reason: 'INVALID_SIGNATURE' };
   }
 
-  var userObj = null;
-  if (parsed.user) {
+  let userObj = null;
+  const rawUser = params.get('user');
+  if (rawUser) {
     try {
-      userObj = JSON.parse(parsed.user);
-    } catch (e) {
+      userObj = JSON.parse(rawUser);
+    } catch {
       return { valid: false, reason: 'INVALID_USER_JSON' };
     }
   }
 
-  if (!userObj || !userObj.id) {
+  if (!userObj?.id) {
     return { valid: false, reason: 'MISSING_USER' };
   }
 
   return {
     valid: true,
     user: userObj,
-    startParam: parsed.start_param || null
+    startParam: params.get('start_param') || null
   };
-}
+};
 
 module.exports = {
-  verifyTelegramInitData: verifyTelegramInitData
+  verifyTelegramInitData
 };

@@ -1,9 +1,9 @@
 'use strict';
 
-var db = require('../database/db');
-var config = require('../config');
+const db = require('../database/db');
+const config = require('../config');
 
-var state = {
+const state = {
   maintenanceMode: false,
   debateDurationSec: Math.round(config.DEBATE_DURATION_MS / 1000),
   eloWin: config.ELO_WIN,
@@ -16,142 +16,114 @@ var state = {
   extraAdminIds: []
 };
 
-function loadSettings() {
-  return db.all('SELECT key, value FROM settings').then(function (rows) {
-    for (var i = 0; i < rows.length; i++) {
-      var k = rows[i].key;
-      var v = rows[i].value;
-      if (k === 'maintenance_mode') state.maintenanceMode = v === '1';
-      if (k === 'debate_duration_sec' && !isNaN(Number(v))) state.debateDurationSec = Number(v);
-      if (k === 'elo_win' && !isNaN(Number(v))) state.eloWin = Number(v);
-      if (k === 'elo_loss' && !isNaN(Number(v))) state.eloLoss = Number(v);
-      if (k === 'elo_draw' && !isNaN(Number(v))) state.eloDraw = Number(v);
-      if (k === 'min_team_size' && !isNaN(Number(v))) state.minTeamSize = Number(v);
-      if (k === 'max_team_size' && !isNaN(Number(v))) state.maxTeamSize = Number(v);
-      if (k === 'ai_provider' && v) state.aiProvider = v;
-      if (k === 'ai_model') state.aiModel = v;
-      if (k === 'extra_admin_ids') {
-        state.extraAdminIds = v
-          ? v
-              .split(',')
-              .map(function (x) {
-                return Number(x.trim());
-              })
-              .filter(function (n) {
-                return !isNaN(n) && n > 0;
-              })
-          : [];
-      }
+const loadSettings = async () => {
+  const rows = await db
+    .getCollection('settings')
+    .find({}, { projection: { _id: 0, key: 1, value: 1 } })
+    .toArray();
+
+  for (const { key: k, value: v } of rows) {
+    if (k === 'maintenance_mode') state.maintenanceMode = v === '1';
+    if (k === 'debate_duration_sec' && !Number.isNaN(Number(v))) state.debateDurationSec = Number(v);
+    if (k === 'elo_win' && !Number.isNaN(Number(v))) state.eloWin = Number(v);
+    if (k === 'elo_loss' && !Number.isNaN(Number(v))) state.eloLoss = Number(v);
+    if (k === 'elo_draw' && !Number.isNaN(Number(v))) state.eloDraw = Number(v);
+    if (k === 'min_team_size' && !Number.isNaN(Number(v))) state.minTeamSize = Number(v);
+    if (k === 'max_team_size' && !Number.isNaN(Number(v))) state.maxTeamSize = Number(v);
+    if (k === 'ai_provider' && v) state.aiProvider = v;
+    if (k === 'ai_model') state.aiModel = v;
+    if (k === 'extra_admin_ids') {
+      state.extraAdminIds = v
+        ? v
+            .split(',')
+            .map((x) => Number(x.trim()))
+            .filter((n) => !Number.isNaN(n) && n > 0)
+        : [];
     }
-    return state;
-  });
-}
-
-function saveSetting(key, value) {
-  return db.run(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ' +
-      'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    [key, String(value)]
-  );
-}
-
-function getSettings() {
+  }
   return state;
-}
+};
 
-function isAdmin(userId) {
-  var uid = Number(userId);
-  if (config.ADMIN_IDS.indexOf(uid) !== -1) {
-    return true;
-  }
-  return state.extraAdminIds.indexOf(uid) !== -1;
-}
+const saveSetting = (key, value) =>
+  db.getCollection('settings').updateOne(
+    { key },
+    { $set: { key, value: String(value) } },
+    { upsert: true }
+  );
 
-function getAllAdminIds() {
-  var map = {};
-  var list = [];
-  var combined = config.ADMIN_IDS.concat(state.extraAdminIds);
-  for (var i = 0; i < combined.length; i++) {
-    if (!map[combined[i]]) {
-      map[combined[i]] = true;
-      list.push(combined[i]);
-    }
-  }
-  return list;
-}
+const getSettings = () => state;
 
-function addAdmin(userId) {
-  var uid = Number(userId);
-  if (isNaN(uid) || uid <= 0) return Promise.resolve(false);
-  if (state.extraAdminIds.indexOf(uid) === -1 && config.ADMIN_IDS.indexOf(uid) === -1) {
+const isAdmin = (userId) => {
+  const uid = Number(userId);
+  return config.ADMIN_IDS.includes(uid) || state.extraAdminIds.includes(uid);
+};
+
+const getAllAdminIds = () => [...new Set([...config.ADMIN_IDS, ...state.extraAdminIds])];
+
+const addAdmin = async (userId) => {
+  const uid = Number(userId);
+  if (Number.isNaN(uid) || uid <= 0) return false;
+  if (!state.extraAdminIds.includes(uid) && !config.ADMIN_IDS.includes(uid)) {
     state.extraAdminIds.push(uid);
   }
-  return saveSetting('extra_admin_ids', state.extraAdminIds.join(',')).then(function () {
-    return true;
-  });
-}
+  await saveSetting('extra_admin_ids', state.extraAdminIds.join(','));
+  return true;
+};
 
-function removeAdmin(userId) {
-  var uid = Number(userId);
-  state.extraAdminIds = state.extraAdminIds.filter(function (id) {
-    return id !== uid;
-  });
-  return saveSetting('extra_admin_ids', state.extraAdminIds.join(',')).then(function () {
-    return true;
-  });
-}
+const removeAdmin = async (userId) => {
+  const uid = Number(userId);
+  state.extraAdminIds = state.extraAdminIds.filter((id) => id !== uid);
+  await saveSetting('extra_admin_ids', state.extraAdminIds.join(','));
+  return true;
+};
 
-function toggleMaintenanceMode() {
+const toggleMaintenanceMode = async () => {
   state.maintenanceMode = !state.maintenanceMode;
-  return saveSetting('maintenance_mode', state.maintenanceMode ? '1' : '0').then(function () {
-    return state.maintenanceMode;
-  });
-}
+  await saveSetting('maintenance_mode', state.maintenanceMode ? '1' : '0');
+  return state.maintenanceMode;
+};
 
-function setDebateDurationSec(sec) {
-  var s = Math.max(30, Math.min(1800, Math.round(Number(sec) || 180)));
+const setDebateDurationSec = async (sec) => {
+  const s = Math.max(30, Math.min(1800, Math.round(Number(sec) || 180)));
   state.debateDurationSec = s;
-  return saveSetting('debate_duration_sec', s).then(function () {
-    return s;
-  });
-}
+  await saveSetting('debate_duration_sec', s);
+  return s;
+};
 
-function setEloRewards(win, loss, draw) {
+const setEloRewards = async (win, loss, draw) => {
   state.eloWin = Math.round(Number(win));
   state.eloLoss = Math.round(Number(loss));
   state.eloDraw = Math.round(Number(draw));
-  return Promise.all([
+  await Promise.all([
     saveSetting('elo_win', state.eloWin),
     saveSetting('elo_loss', state.eloLoss),
     saveSetting('elo_draw', state.eloDraw)
-  ]).then(function () {
-    return state;
-  });
-}
+  ]);
+  return state;
+};
 
-function setTeamLimits(minSize, maxSize) {
-  var minV = Math.max(1, Math.min(10, Math.round(Number(minSize))));
-  var maxV = Math.max(minV, Math.min(15, Math.round(Number(maxSize))));
+const setTeamLimits = async (minSize, maxSize) => {
+  const minV = Math.max(1, Math.min(10, Math.round(Number(minSize))));
+  const maxV = Math.max(minV, Math.min(15, Math.round(Number(maxSize))));
   state.minTeamSize = minV;
   state.maxTeamSize = maxV;
-  return Promise.all([
+  await Promise.all([
     saveSetting('min_team_size', minV),
     saveSetting('max_team_size', maxV)
-  ]).then(function () {
-    return state;
-  });
-}
+  ]);
+  return state;
+};
 
 module.exports = {
-  loadSettings: loadSettings,
-  saveSetting: saveSetting,
-  getSettings: getSettings,
-  isAdmin: isAdmin,
-  getAllAdminIds: getAllAdminIds,
-  addAdmin: addAdmin,
-  removeAdmin: removeAdmin,
-  toggleMaintenanceMode: toggleMaintenanceMode,
-  setDebateDurationSec: setDebateDurationSec,
-  setEloRewards: setEloRewards,
-  setTeamLimits: setTeamLimits
+  loadSettings,
+  saveSetting,
+  getSettings,
+  isAdmin,
+  getAllAdminIds,
+  addAdmin,
+  removeAdmin,
+  toggleMaintenanceMode,
+  setDebateDurationSec,
+  setEloRewards,
+  setTeamLimits
 };

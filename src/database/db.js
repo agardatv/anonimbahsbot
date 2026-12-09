@@ -1,213 +1,121 @@
 'use strict';
 
-var fs = require('fs');
-var path = require('path');
-var sqlite3 = require('sqlite3').verbose();
-var config = require('../config');
+const { MongoClient } = require('mongodb');
+const config = require('../config');
 
-var dbInstance = null;
+let clientInstance = null;
+let dbInstance = null;
 
-function ensureDirectoryExists(filePath) {
-  var dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
-function getDb() {
+const getDb = () => {
   if (!dbInstance) {
-    var dbPath = path.resolve(config.DATABASE_URL);
-    ensureDirectoryExists(dbPath);
-    dbInstance = new sqlite3.Database(dbPath);
+    throw new Error('MongoDB ulanmagan. Avval initDatabase() ni chaqiring.');
   }
   return dbInstance;
-}
+};
 
-function run(sql, params) {
-  var db = getDb();
-  return new Promise(function (resolve, reject) {
-    db.run(sql, params || [], function (err) {
-      if (err) {
-        return reject(err);
-      }
-      resolve({ lastID: this.lastID, changes: this.changes });
-    });
-  });
-}
+const getCollection = (name) => getDb().collection(name);
 
-function get(sql, params) {
-  var db = getDb();
-  return new Promise(function (resolve, reject) {
-    db.get(sql, params || [], function (err, row) {
-      if (err) {
-        return reject(err);
-      }
-      resolve(row || null);
-    });
-  });
-}
+const getNextSequence = async (sequenceName) => {
+  const res = await getCollection('counters').findOneAndUpdate(
+    { _id: sequenceName },
+    { $inc: { seq: 1 } },
+    { upsert: true, returnDocument: 'after' }
+  );
+  return res?.seq ?? 1;
+};
 
-function all(sql, params) {
-  var db = getDb();
-  return new Promise(function (resolve, reject) {
-    db.all(sql, params || [], function (err, rows) {
-      if (err) {
-        return reject(err);
-      }
-      resolve(rows || []);
-    });
-  });
-}
+const initDatabase = async () => {
+  if (dbInstance) return dbInstance;
 
-function ensureColumnExists(tableName, columnName, columnDef) {
-  return all('PRAGMA table_info(' + tableName + ')').then(function (cols) {
-    for (var i = 0; i < cols.length; i++) {
-      if (cols[i].name === columnName) {
-        return;
-      }
-    }
-    return run('ALTER TABLE ' + tableName + ' ADD COLUMN ' + columnName + ' ' + columnDef);
-  });
-}
-
-function initDatabase() {
-  return run('PRAGMA journal_mode = WAL;')
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS users (' +
-          'user_id INTEGER PRIMARY KEY, ' +
-          'username TEXT, ' +
-          'first_name TEXT, ' +
-          'wins INTEGER NOT NULL DEFAULT 0, ' +
-          'losses INTEGER NOT NULL DEFAULT 0, ' +
-          'draws INTEGER NOT NULL DEFAULT 0, ' +
-          'elo_rating INTEGER NOT NULL DEFAULT 1000, ' +
-          'is_banned INTEGER NOT NULL DEFAULT 0, ' +
-          'ban_reason TEXT, ' +
-          'daily_debates INTEGER NOT NULL DEFAULT 0, ' +
-          'last_debate_date TEXT, ' +
-          'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ' +
-          'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP' +
-        ');'
-      );
-    })
-    .then(function () {
-      return ensureColumnExists('users', 'is_banned', 'INTEGER NOT NULL DEFAULT 0');
-    })
-    .then(function () {
-      return ensureColumnExists('users', 'ban_reason', 'TEXT');
-    })
-    .then(function () {
-      return ensureColumnExists('users', 'daily_debates', 'INTEGER NOT NULL DEFAULT 0');
-    })
-    .then(function () {
-      return ensureColumnExists('users', 'last_debate_date', 'TEXT');
-    })
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS topics (' +
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
-          'title TEXT NOT NULL UNIQUE, ' +
-          'category TEXT NOT NULL DEFAULT "Umumiy", ' +
-          'is_active INTEGER NOT NULL DEFAULT 1, ' +
-          'created_at DATETIME DEFAULT CURRENT_TIMESTAMP' +
-        ');'
-      );
-    })
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS debate_sessions (' +
-          'session_id TEXT PRIMARY KEY, ' +
-          'topic_id INTEGER NOT NULL, ' +
-          'topic_title TEXT NOT NULL, ' +
-          'user_for_id INTEGER NOT NULL, ' +
-          'user_against_id INTEGER NOT NULL, ' +
-          'status TEXT NOT NULL DEFAULT "ACTIVE", ' +
-          'winner TEXT, ' +
-          'for_score REAL, ' +
-          'against_score REAL, ' +
-          'for_feedback TEXT, ' +
-          'against_feedback TEXT, ' +
-          'verdict_summary TEXT, ' +
-          'transcript_json TEXT, ' +
-          'start_time INTEGER NOT NULL, ' +
-          'end_time INTEGER NOT NULL, ' +
-          'created_at DATETIME DEFAULT CURRENT_TIMESTAMP' +
-        ');'
-      );
-    })
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS group_debates (' +
-          'match_id TEXT PRIMARY KEY, ' +
-          'chat_id INTEGER NOT NULL, ' +
-          'topic_title TEXT NOT NULL, ' +
-          'for_players_json TEXT, ' +
-          'against_players_json TEXT, ' +
-          'winner TEXT, ' +
-          'for_score REAL, ' +
-          'against_score REAL, ' +
-          'verdict_summary TEXT, ' +
-          'transcript_json TEXT, ' +
-          'created_at DATETIME DEFAULT CURRENT_TIMESTAMP' +
-        ');'
-      );
-    })
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS topic_suggestions (' +
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
-          'user_id INTEGER NOT NULL, ' +
-          'title TEXT NOT NULL, ' +
-          'status TEXT NOT NULL DEFAULT "PENDING", ' +
-          'created_at DATETIME DEFAULT CURRENT_TIMESTAMP' +
-        ');'
-      );
-    })
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS reports (' +
-          'id INTEGER PRIMARY KEY AUTOINCREMENT, ' +
-          'session_id TEXT NOT NULL, ' +
-          'reporter_id INTEGER NOT NULL, ' +
-          'reported_user_id INTEGER NOT NULL, ' +
-          'excerpt TEXT, ' +
-          'status TEXT NOT NULL DEFAULT "OPEN", ' +
-          'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, ' +
-          'UNIQUE(session_id, reporter_id)' +
-        ');'
-      );
-    })
-    .then(function () {
-      return run(
-        'CREATE TABLE IF NOT EXISTS settings (' +
-          'key TEXT PRIMARY KEY, ' +
-          'value TEXT NOT NULL' +
-        ');'
-      );
-    });
-}
-
-function closeDatabase() {
-  if (!dbInstance) {
-    return Promise.resolve();
+  const uri = config.MONGODB_URI;
+  if (!uri || (!uri.startsWith('mongodb://') && !uri.startsWith('mongodb+srv://'))) {
+    throw new Error(
+      "MONGODB_URI noto'g'ri yoki ko'rsatilmagan (masalan: mongodb://127.0.0.1:27017/anonim_bahs_arenasi)"
+    );
   }
-  return new Promise(function (resolve, reject) {
-    dbInstance.close(function (err) {
-      dbInstance = null;
-      if (err) {
-        return reject(err);
-      }
-      resolve();
-    });
+
+  clientInstance = new MongoClient(uri, {
+    serverSelectionTimeoutMS: 10000
   });
-}
+
+  await clientInstance.connect();
+
+  if (config.MONGODB_DB_NAME) {
+    dbInstance = clientInstance.db(config.MONGODB_DB_NAME);
+  } else {
+    const parsedDb = clientInstance.db();
+    dbInstance =
+      parsedDb?.databaseName && parsedDb.databaseName !== 'test'
+        ? parsedDb
+        : clientInstance.db('anonim_bahs_arenasi');
+  }
+
+  // Ensure indexes
+  await Promise.all([
+    getCollection('users').createIndex({ user_id: 1 }, { unique: true }),
+    getCollection('users').createIndex({ elo_rating: -1, wins: -1 }),
+    getCollection('topics').createIndex({ id: 1 }, { unique: true }),
+    getCollection('topics').createIndex({ title: 1 }, { unique: true }),
+    getCollection('topics').createIndex({ is_active: 1 }),
+    getCollection('debate_sessions').createIndex({ session_id: 1 }, { unique: true }),
+    getCollection('debate_sessions').createIndex({ status: 1 }),
+    getCollection('debate_sessions').createIndex({ user_for_id: 1 }),
+    getCollection('debate_sessions').createIndex({ user_against_id: 1 }),
+    getCollection('debate_sessions').createIndex({ created_at: -1 }),
+    getCollection('group_debates').createIndex({ match_id: 1 }, { unique: true }),
+    getCollection('group_debates').createIndex({ chat_id: 1 }),
+    getCollection('topic_suggestions').createIndex({ id: 1 }, { unique: true }),
+    getCollection('topic_suggestions').createIndex({ status: 1 }),
+    getCollection('reports').createIndex({ id: 1 }, { unique: true }),
+    getCollection('reports').createIndex({ session_id: 1, reporter_id: 1 }, { unique: true }),
+    getCollection('reports').createIndex({ reported_user_id: 1 }),
+    getCollection('reports').createIndex({ status: 1 }),
+    getCollection('settings').createIndex({ key: 1 }, { unique: true })
+  ]);
+
+  return dbInstance;
+};
+
+const exportAllCollections = async () => {
+  const names = [
+    'users',
+    'topics',
+    'debate_sessions',
+    'group_debates',
+    'topic_suggestions',
+    'reports',
+    'settings'
+  ];
+
+  const entries = await Promise.all(
+    names.map(async (name) => {
+      const docs = await getCollection(name)
+        .find({}, { projection: { _id: 0 } })
+        .toArray();
+      return [name, docs];
+    })
+  );
+
+  return {
+    exported_at: new Date().toISOString(),
+    database: dbInstance?.databaseName || 'anonim_bahs_arenasi',
+    collections: Object.fromEntries(entries)
+  };
+};
+
+const closeDatabase = async () => {
+  if (!clientInstance) return;
+  const client = clientInstance;
+  clientInstance = null;
+  dbInstance = null;
+  await client.close();
+};
 
 module.exports = {
-  getDb: getDb,
-  run: run,
-  get: get,
-  all: all,
-  initDatabase: initDatabase,
-  closeDatabase: closeDatabase
+  getDb,
+  getCollection,
+  getNextSequence,
+  initDatabase,
+  exportAllCollections,
+  closeDatabase
 };

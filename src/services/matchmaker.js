@@ -1,106 +1,60 @@
 'use strict';
 
-// Structure: { [topicId]: { FOR: Array<QueueEntry>, AGAINST: Array<QueueEntry> } }
-var topicQueues = {};
+const topicQueues = new Map();
+const userQueueMap = new Map();
+const activeUserSessionMap = new Map();
 
-// Maps userId -> { topicId, stance, chatId, messageId, joinedAt }
-var userQueueMap = {};
-
-// Maps userId -> sessionId (managed in sync with debateManager)
-var activeUserSessionMap = {};
-
-function ensureTopicBucket(topicId) {
-  var key = String(topicId);
-  if (!topicQueues[key]) {
-    topicQueues[key] = { FOR: [], AGAINST: [] };
+const ensureTopicBucket = (topicId) => {
+  const key = String(topicId);
+  if (!topicQueues.has(key)) {
+    topicQueues.set(key, { FOR: [], AGAINST: [] });
   }
-  return topicQueues[key];
-}
+  return topicQueues.get(key);
+};
 
-function isUserInQueue(userId) {
-  return Boolean(userQueueMap[String(userId)]);
-}
+const isUserInQueue = (userId) => userQueueMap.has(String(userId));
+const getUserQueueInfo = (userId) => userQueueMap.get(String(userId)) ?? null;
+const isUserInActiveDebate = (userId) => activeUserSessionMap.has(String(userId));
+const setUserActiveSession = (userId, sessionId) => activeUserSessionMap.set(String(userId), sessionId);
+const clearUserActiveSession = (userId) => activeUserSessionMap.delete(String(userId));
+const getUserActiveSessionId = (userId) => activeUserSessionMap.get(String(userId)) ?? null;
 
-function getUserQueueInfo(userId) {
-  return userQueueMap[String(userId)] || null;
-}
+const leaveQueue = (userId) => {
+  const uid = String(userId);
+  const entry = userQueueMap.get(uid);
+  if (!entry) return null;
 
-function isUserInActiveDebate(userId) {
-  return Boolean(activeUserSessionMap[String(userId)]);
-}
+  const bucket = ensureTopicBucket(entry.topicId);
+  const list = bucket[entry.stance];
+  const idx = list.findIndex((item) => String(item.userId) === uid);
+  if (idx !== -1) list.splice(idx, 1);
 
-function setUserActiveSession(userId, sessionId) {
-  activeUserSessionMap[String(userId)] = sessionId;
-}
-
-function clearUserActiveSession(userId) {
-  delete activeUserSessionMap[String(userId)];
-}
-
-function getUserActiveSessionId(userId) {
-  return activeUserSessionMap[String(userId)] || null;
-}
-
-function leaveQueue(userId) {
-  var uid = String(userId);
-  var entry = userQueueMap[uid];
-  if (!entry) {
-    return null;
-  }
-
-  var bucket = ensureTopicBucket(entry.topicId);
-  var list = bucket[entry.stance];
-  for (var i = 0; i < list.length; i++) {
-    if (String(list[i].userId) === uid) {
-      list.splice(i, 1);
-      break;
-    }
-  }
-
-  delete userQueueMap[uid];
+  userQueueMap.delete(uid);
   return entry;
-}
+};
 
-/**
- * Atomically pairs the user with an opposite-stance opponent on the same topic,
- * or places them in the queue.
- */
-function joinOrMatch(userId, chatId, topicId, stance, waitMessageId) {
-  var uid = String(userId);
+const joinOrMatch = (userId, chatId, topicId, stance, waitMessageId) => {
+  const uid = String(userId);
+  if (isUserInActiveDebate(uid)) return { status: 'ALREADY_IN_DEBATE' };
+  if (isUserInQueue(uid)) return { status: 'ALREADY_IN_QUEUE', entry: userQueueMap.get(uid) };
 
-  if (isUserInActiveDebate(uid)) {
-    return { status: 'ALREADY_IN_DEBATE' };
-  }
+  const oppositeStance = stance === 'FOR' ? 'AGAINST' : 'FOR';
+  const bucket = ensureTopicBucket(topicId);
+  const oppositeList = bucket[oppositeStance];
 
-  if (isUserInQueue(uid)) {
-    return { status: 'ALREADY_IN_QUEUE', entry: userQueueMap[uid] };
-  }
-
-  var oppositeStance = stance === 'FOR' ? 'AGAINST' : 'FOR';
-  var bucket = ensureTopicBucket(topicId);
-  var oppositeList = bucket[oppositeStance];
-
-  var currentEntry = {
+  const currentEntry = {
     userId: Number(userId),
     chatId: Number(chatId),
     topicId: Number(topicId),
-    stance: stance,
-    waitMessageId: waitMessageId || null,
+    stance,
+    waitMessageId: waitMessageId ?? null,
     joinedAt: Date.now()
   };
 
-  var matchedIndex = -1;
-  for (var i = 0; i < oppositeList.length; i++) {
-    if (String(oppositeList[i].userId) !== uid) {
-      matchedIndex = i;
-      break;
-    }
-  }
-
+  const matchedIndex = oppositeList.findIndex((item) => String(item.userId) !== uid);
   if (matchedIndex !== -1) {
-    var opponent = oppositeList.splice(matchedIndex, 1)[0];
-    delete userQueueMap[String(opponent.userId)];
-
+    const [opponent] = oppositeList.splice(matchedIndex, 1);
+    userQueueMap.delete(String(opponent.userId));
     return {
       status: 'MATCHED',
       userFor: stance === 'FOR' ? currentEntry : opponent,
@@ -109,39 +63,19 @@ function joinOrMatch(userId, chatId, topicId, stance, waitMessageId) {
   }
 
   bucket[stance].push(currentEntry);
-  userQueueMap[uid] = currentEntry;
+  userQueueMap.set(uid, currentEntry);
+  return { status: 'QUEUED', entry: currentEntry };
+};
 
-  return {
-    status: 'QUEUED',
-    entry: currentEntry
-  };
-}
+const findQuickMatch = (userId, chatId) => {
+  const uid = String(userId);
+  if (isUserInActiveDebate(uid)) return { status: 'ALREADY_IN_DEBATE' };
+  if (isUserInQueue(uid)) return { status: 'ALREADY_IN_QUEUE', entry: userQueueMap.get(uid) };
 
-/**
- * Finds the longest-waiting opponent across ALL topics (never matching self)
- * and pairs them immediately with the opposite stance on that opponent's topic.
- */
-function findQuickMatch(userId, chatId) {
-  var uid = String(userId);
-
-  if (isUserInActiveDebate(uid)) {
-    return { status: 'ALREADY_IN_DEBATE' };
-  }
-
-  if (isUserInQueue(uid)) {
-    return { status: 'ALREADY_IN_QUEUE', entry: userQueueMap[uid] };
-  }
-
-  var bestOpponent = null;
-  var topicKeys = Object.keys(topicQueues);
-
-  for (var i = 0; i < topicKeys.length; i++) {
-    var bucket = topicQueues[topicKeys[i]];
-    var stances = ['FOR', 'AGAINST'];
-    for (var s = 0; s < stances.length; s++) {
-      var list = bucket[stances[s]];
-      for (var j = 0; j < list.length; j++) {
-        var candidate = list[j];
+  let bestOpponent = null;
+  for (const bucket of topicQueues.values()) {
+    for (const stance of ['FOR', 'AGAINST']) {
+      for (const candidate of bucket[stance]) {
         if (String(candidate.userId) !== uid) {
           if (!bestOpponent || candidate.joinedAt < bestOpponent.joinedAt) {
             bestOpponent = candidate;
@@ -151,15 +85,12 @@ function findQuickMatch(userId, chatId) {
     }
   }
 
-  if (!bestOpponent) {
-    return { status: 'NONE_WAITING' };
-  }
+  if (!bestOpponent) return { status: 'NONE_WAITING' };
 
-  // Remove opponent from their bucket
   leaveQueue(bestOpponent.userId);
 
-  var myStance = bestOpponent.stance === 'FOR' ? 'AGAINST' : 'FOR';
-  var myEntry = {
+  const myStance = bestOpponent.stance === 'FOR' ? 'AGAINST' : 'FOR';
+  const myEntry = {
     userId: Number(userId),
     chatId: Number(chatId),
     topicId: Number(bestOpponent.topicId),
@@ -174,44 +105,34 @@ function findQuickMatch(userId, chatId) {
     userFor: myStance === 'FOR' ? myEntry : bestOpponent,
     userAgainst: myStance === 'AGAINST' ? myEntry : bestOpponent
   };
-}
+};
 
-function getTopicQueueCounts() {
-  var counts = {};
-  var keys = Object.keys(topicQueues);
-  for (var i = 0; i < keys.length; i++) {
-    var k = keys[i];
-    var b = topicQueues[k];
-    var forCnt = b.FOR.length;
-    var againstCnt = b.AGAINST.length;
-    if (forCnt + againstCnt > 0) {
-      counts[k] = {
-        FOR: forCnt,
-        AGAINST: againstCnt,
-        total: forCnt + againstCnt
-      };
+const getTopicQueueCounts = () => {
+  const counts = {};
+  for (const [k, b] of topicQueues.entries()) {
+    const total = b.FOR.length + b.AGAINST.length;
+    if (total > 0) {
+      counts[k] = { FOR: b.FOR.length, AGAINST: b.AGAINST.length, total };
     }
   }
   return counts;
-}
+};
 
-function getQueueStats() {
-  return {
-    totalWaiting: Object.keys(userQueueMap).length,
-    activeDebaters: Object.keys(activeUserSessionMap).length
-  };
-}
+const getQueueStats = () => ({
+  totalWaiting: userQueueMap.size,
+  activeDebaters: activeUserSessionMap.size
+});
 
 module.exports = {
-  isUserInQueue: isUserInQueue,
-  getUserQueueInfo: getUserQueueInfo,
-  isUserInActiveDebate: isUserInActiveDebate,
-  setUserActiveSession: setUserActiveSession,
-  clearUserActiveSession: clearUserActiveSession,
-  getUserActiveSessionId: getUserActiveSessionId,
-  leaveQueue: leaveQueue,
-  joinOrMatch: joinOrMatch,
-  findQuickMatch: findQuickMatch,
-  getTopicQueueCounts: getTopicQueueCounts,
-  getQueueStats: getQueueStats
+  isUserInQueue,
+  getUserQueueInfo,
+  isUserInActiveDebate,
+  setUserActiveSession,
+  clearUserActiveSession,
+  getUserActiveSessionId,
+  leaveQueue,
+  joinOrMatch,
+  findQuickMatch,
+  getTopicQueueCounts,
+  getQueueStats
 };

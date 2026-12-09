@@ -1,476 +1,539 @@
 'use strict';
 
-var db = require('./db');
-var config = require('../config');
+const db = require('./db');
+const config = require('../config');
 
-function getTodayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
+const getTodayStr = () => new Date().toISOString().slice(0, 10);
 
-function registerOrGetUser(userId, username, firstName) {
-  var safeUsername = username ? String(username) : null;
-  var safeFirstName = firstName ? String(firstName) : 'Bahschi';
+const usersCol = () => db.getCollection('users');
+const topicsCol = () => db.getCollection('topics');
+const sessionsCol = () => db.getCollection('debate_sessions');
+const groupDebatesCol = () => db.getCollection('group_debates');
+const suggestionsCol = () => db.getCollection('topic_suggestions');
+const reportsCol = () => db.getCollection('reports');
 
-  return db.get('SELECT * FROM users WHERE user_id = ?', [userId]).then(function (existing) {
-    if (existing) {
-      return db
-        .run(
-          'UPDATE users SET username = ?, first_name = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-          [safeUsername, safeFirstName, userId]
-        )
-        .then(function () {
-          return db.get('SELECT * FROM users WHERE user_id = ?', [userId]);
-        });
-    }
+const registerOrGetUser = async (userId, username, firstName) => {
+  const uid = Number(userId);
+  const safeUsername = username ? String(username) : null;
+  const safeFirstName = firstName ? String(firstName) : 'Bahschi';
+  const now = new Date();
 
-    return db
-      .run(
-        'INSERT INTO users (user_id, username, first_name, wins, losses, draws, elo_rating) VALUES (?, ?, ?, 0, 0, 0, ?)',
-        [userId, safeUsername, safeFirstName, config.STARTING_ELO]
-      )
-      .then(function () {
-        return db.get('SELECT * FROM users WHERE user_id = ?', [userId]);
-      });
-  });
-}
-
-function getUserById(userId) {
-  return db.get('SELECT * FROM users WHERE user_id = ?', [userId]);
-}
-
-function getUsersPaginated(limit, offset) {
-  return db.all(
-    'SELECT user_id, username, first_name, wins, losses, draws, elo_rating, is_banned ' +
-      'FROM users ORDER BY elo_rating DESC, user_id ASC LIMIT ? OFFSET ?',
-    [limit || 8, offset || 0]
-  );
-}
-
-function getTotalUserCount() {
-  return db.get('SELECT COUNT(*) AS cnt FROM users').then(function (r) {
-    return r ? r.cnt : 0;
-  });
-}
-
-function isUserBanned(userId) {
-  return db
-    .get('SELECT is_banned, ban_reason FROM users WHERE user_id = ?', [userId])
-    .then(function (row) {
-      if (!row || !row.is_banned) {
-        return { banned: false, reason: null };
+  const user = await usersCol().findOneAndUpdate(
+    { user_id: uid },
+    {
+      $set: {
+        username: safeUsername,
+        first_name: safeFirstName,
+        updated_at: now
+      },
+      $setOnInsert: {
+        user_id: uid,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        elo_rating: config.STARTING_ELO,
+        is_banned: 0,
+        ban_reason: null,
+        daily_debates: 0,
+        last_debate_date: null,
+        created_at: now
       }
-      return { banned: true, reason: row.ban_reason || null };
-    });
-}
-
-function banUser(userId, reason) {
-  return db.run(
-    'UPDATE users SET is_banned = 1, ban_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-    [reason || 'Qoidalarni buzganlik uchun', userId]
+    },
+    { upsert: true, returnDocument: 'after' }
   );
-}
 
-function unbanUser(userId) {
-  return db.run(
-    'UPDATE users SET is_banned = 0, ban_reason = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-    [userId]
-  );
-}
+  return user;
+};
 
-function getBannedUsers(limit) {
-  return db.all(
-    'SELECT user_id, username, first_name, ban_reason FROM users WHERE is_banned = 1 ORDER BY updated_at DESC LIMIT ?',
-    [limit || 20]
-  );
-}
+const getUserById = (userId) => usersCol().findOne({ user_id: Number(userId) });
 
-function setUserElo(userId, newElo) {
-  var safeElo = Math.max(0, Math.round(Number(newElo) || 0));
-  return db.run(
-    'UPDATE users SET elo_rating = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-    [safeElo, userId]
-  );
-}
-
-function adjustUserElo(userId, delta) {
-  var safeDelta = Math.round(Number(delta) || 0);
-  return db
-    .run(
-      'UPDATE users SET elo_rating = MAX(0, elo_rating + ?), updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-      [safeDelta, userId]
+const getUsersPaginated = (limit = 8, offset = 0) =>
+  usersCol()
+    .find(
+      {},
+      {
+        projection: {
+          _id: 0,
+          user_id: 1,
+          username: 1,
+          first_name: 1,
+          wins: 1,
+          losses: 1,
+          draws: 1,
+          elo_rating: 1,
+          is_banned: 1
+        }
+      }
     )
-    .then(function () {
-      return getUserStats(userId);
-    });
-}
+    .sort({ elo_rating: -1, user_id: 1 })
+    .skip(Number(offset) || 0)
+    .limit(Number(limit) || 8)
+    .toArray();
 
-function setUserFullStats(userId, wins, losses, draws, elo) {
-  return db.run(
-    'UPDATE users SET wins = ?, losses = ?, draws = ?, elo_rating = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
-    [
-      Math.max(0, Math.round(Number(wins) || 0)),
-      Math.max(0, Math.round(Number(losses) || 0)),
-      Math.max(0, Math.round(Number(draws) || 0)),
-      Math.max(0, Math.round(Number(elo) || 0)),
-      userId
-    ]
+const getTotalUserCount = () => usersCol().countDocuments();
+
+const isUserBanned = async (userId) => {
+  const row = await usersCol().findOne(
+    { user_id: Number(userId) },
+    { projection: { is_banned: 1, ban_reason: 1 } }
   );
-}
+  if (!row?.is_banned) return { banned: false, reason: null };
+  return { banned: true, reason: row.ban_reason || null };
+};
 
-function getAllActiveUserIds() {
-  return db.all('SELECT user_id FROM users WHERE is_banned = 0').then(function (rows) {
-    var ids = [];
-    for (var i = 0; i < rows.length; i++) {
-      ids.push(rows[i].user_id);
+const banUser = (userId, reason) =>
+  usersCol().updateOne(
+    { user_id: Number(userId) },
+    {
+      $set: {
+        is_banned: 1,
+        ban_reason: reason || 'Qoidalarni buzganlik uchun',
+        updated_at: new Date()
+      }
     }
-    return ids;
-  });
-}
+  );
 
-function getUserStats(userId) {
-  return db.get('SELECT * FROM users WHERE user_id = ?', [userId]).then(function (user) {
-    if (!user) {
-      return null;
+const unbanUser = (userId) =>
+  usersCol().updateOne(
+    { user_id: Number(userId) },
+    {
+      $set: {
+        is_banned: 0,
+        ban_reason: null,
+        updated_at: new Date()
+      }
     }
-    return db
-      .get(
-        'SELECT COUNT(*) + 1 AS rank FROM users WHERE elo_rating > ? OR (elo_rating = ? AND wins > ?)',
-        [user.elo_rating, user.elo_rating, user.wins]
-      )
-      .then(function (rankRow) {
-        user.rank = rankRow ? rankRow.rank : 1;
-        return user;
-      });
-  });
-}
-
-function getLeaderboard(limit) {
-  var maxRows = limit || 10;
-  return db.all(
-    'SELECT user_id, username, first_name, wins, losses, draws, elo_rating ' +
-      'FROM users ' +
-      'WHERE is_banned = 0 ' +
-      'ORDER BY elo_rating DESC, wins DESC, losses ASC ' +
-      'LIMIT ?',
-    [maxRows]
   );
-}
 
-/**
- * Updates user stats + daily quest progress.
- * Returns { questCompletedNow: boolean }
- */
-function updateUserStatsAfterDebate(userId, outcome, eloDelta) {
-  var winInc = outcome === 'WIN' ? 1 : 0;
-  var lossInc = outcome === 'LOSS' ? 1 : 0;
-  var drawInc = outcome === 'DRAW' ? 1 : 0;
-  var today = getTodayStr();
-
-  return db.get('SELECT daily_debates, last_debate_date FROM users WHERE user_id = ?', [userId]).then(function (row) {
-    var prevCount = row && row.last_debate_date === today ? (row.daily_debates || 0) : 0;
-    var nextCount = prevCount + 1;
-    var questCompletedNow = nextCount === config.DAILY_QUEST_TARGET;
-    var bonus = questCompletedNow ? config.DAILY_QUEST_BONUS_ELO : 0;
-
-    return db
-      .run(
-        'UPDATE users ' +
-          'SET wins = wins + ?, ' +
-          '    losses = losses + ?, ' +
-          '    draws = draws + ?, ' +
-          '    elo_rating = MAX(0, elo_rating + ?), ' +
-          '    daily_debates = ?, ' +
-          '    last_debate_date = ?, ' +
-          '    updated_at = CURRENT_TIMESTAMP ' +
-          'WHERE user_id = ?',
-        [winInc, lossInc, drawInc, eloDelta + bonus, nextCount, today, userId]
-      )
-      .then(function () {
-        return { questCompletedNow: questCompletedNow, dailyCount: nextCount };
-      });
-  });
-}
-
-function saveGroupDebate(match, verdict) {
-  return db.run(
-    'INSERT OR REPLACE INTO group_debates ' +
-      '(match_id, chat_id, topic_title, for_players_json, against_players_json, winner, for_score, against_score, verdict_summary, transcript_json) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [
-      match.matchId,
-      match.chatId,
-      match.topic.title,
-      JSON.stringify(match.forPlayers || []),
-      JSON.stringify(match.againstPlayers || []),
-      verdict.winner || null,
-      typeof verdict.for_score === 'number' ? verdict.for_score : null,
-      typeof verdict.against_score === 'number' ? verdict.against_score : null,
-      verdict.verdict_summary || null,
-      JSON.stringify(match.messages || [])
-    ]
-  );
-}
-
-function getActiveTopics() {
-  return db.all('SELECT id, title, category FROM topics WHERE is_active = 1 ORDER BY id ASC');
-}
-
-function getAllTopics() {
-  return db.all('SELECT id, title, category, is_active FROM topics ORDER BY id ASC');
-}
-
-function addTopic(title, category) {
-  return db.run(
-    'INSERT OR IGNORE INTO topics (title, category, is_active) VALUES (?, ?, 1)',
-    [title, category || 'Admin']
-  );
-}
-
-function updateTopicTitle(topicId, newTitle) {
-  return db.run('UPDATE topics SET title = ? WHERE id = ?', [newTitle, topicId]);
-}
-
-function deleteTopic(topicId) {
-  return db.run('DELETE FROM topics WHERE id = ?', [topicId]);
-}
-
-function toggleTopicActive(topicId) {
-  return db
-    .get('SELECT id, is_active FROM topics WHERE id = ?', [topicId])
-    .then(function (row) {
-      if (!row) {
-        return null;
-      }
-      var nextState = row.is_active ? 0 : 1;
-      return db
-        .run('UPDATE topics SET is_active = ? WHERE id = ?', [nextState, topicId])
-        .then(function () {
-          return nextState;
-        });
-    });
-}
-
-function getTopicById(topicId) {
-  return db.get('SELECT id, title, category, is_active FROM topics WHERE id = ?', [topicId]);
-}
-
-function createTopicSuggestion(userId, title) {
-  return db.run(
-    'INSERT INTO topic_suggestions (user_id, title) VALUES (?, ?)',
-    [userId, title]
-  );
-}
-
-function getPendingTopicSuggestions(limit) {
-  return db.all(
-    'SELECT id, user_id, title, created_at FROM topic_suggestions WHERE status = "PENDING" ORDER BY id ASC LIMIT ?',
-    [limit || 20]
-  );
-}
-
-function approveTopicSuggestion(suggestionId) {
-  return db
-    .get('SELECT * FROM topic_suggestions WHERE id = ? AND status = "PENDING"', [suggestionId])
-    .then(function (sug) {
-      if (!sug) {
-        return null;
-      }
-      return db
-        .run(
-          'INSERT OR IGNORE INTO topics (title, category, is_active) VALUES (?, "Taklif", 1)',
-          [sug.title]
-        )
-        .then(function () {
-          return db.run('UPDATE topic_suggestions SET status = "APPROVED" WHERE id = ?', [suggestionId]);
-        })
-        .then(function () {
-          return sug;
-        });
-    });
-}
-
-function rejectTopicSuggestion(suggestionId) {
-  return db
-    .get('SELECT * FROM topic_suggestions WHERE id = ? AND status = "PENDING"', [suggestionId])
-    .then(function (sug) {
-      if (!sug) {
-        return null;
-      }
-      return db
-        .run('UPDATE topic_suggestions SET status = "REJECTED" WHERE id = ?', [suggestionId])
-        .then(function () {
-          return sug;
-        });
-    });
-}
-
-function createDebateSession(session) {
-  return db.run(
-    'INSERT INTO debate_sessions ' +
-      '(session_id, topic_id, topic_title, user_for_id, user_against_id, status, start_time, end_time) ' +
-      'VALUES (?, ?, ?, ?, ?, "ACTIVE", ?, ?)',
-    [
-      session.sessionId,
-      session.topic.id,
-      session.topic.title,
-      session.userForId,
-      session.userAgainstId,
-      session.startTime,
-      session.endTime
-    ]
-  );
-}
-
-function completeDebateSession(sessionId, status, verdict, messages) {
-  return db.run(
-    'UPDATE debate_sessions ' +
-      'SET status = ?, ' +
-      '    winner = ?, ' +
-      '    for_score = ?, ' +
-      '    against_score = ?, ' +
-      '    for_feedback = ?, ' +
-      '    against_feedback = ?, ' +
-      '    verdict_summary = ?, ' +
-      '    transcript_json = ? ' +
-      'WHERE session_id = ?',
-    [
-      status,
-      verdict.winner || null,
-      typeof verdict.for_score === 'number' ? verdict.for_score : null,
-      typeof verdict.against_score === 'number' ? verdict.against_score : null,
-      verdict.for_feedback || null,
-      verdict.against_feedback || null,
-      verdict.verdict_summary || null,
-      JSON.stringify(messages || []),
-      sessionId
-    ]
-  );
-}
-
-function getUserDebateHistory(userId, limit) {
-  return db.all(
-    'SELECT session_id, topic_title, user_for_id, user_against_id, status, winner, for_score, against_score, for_feedback, against_feedback, verdict_summary, created_at ' +
-      'FROM debate_sessions ' +
-      'WHERE (user_for_id = ? OR user_against_id = ?) AND status != "ACTIVE" AND status != "INTERRUPTED" ' +
-      'ORDER BY created_at DESC ' +
-      'LIMIT ?',
-    [userId, userId, limit || 5]
-  );
-}
-
-function getDebateSessionById(sessionId) {
-  return db.get('SELECT * FROM debate_sessions WHERE session_id = ?', [sessionId]);
-}
-
-function createReport(sessionId, reporterId, reportedUserId, excerpt) {
-  return db
-    .run(
-      'INSERT OR IGNORE INTO reports (session_id, reporter_id, reported_user_id, excerpt) VALUES (?, ?, ?, ?)',
-      [sessionId, reporterId, reportedUserId, excerpt || '']
+const getBannedUsers = (limit = 20) =>
+  usersCol()
+    .find(
+      { is_banned: 1 },
+      { projection: { _id: 0, user_id: 1, username: 1, first_name: 1, ban_reason: 1 } }
     )
-    .then(function (res) {
-      if (res.changes === 0) {
-        return { created: false, id: null };
+    .sort({ updated_at: -1 })
+    .limit(Number(limit) || 20)
+    .toArray();
+
+const setUserElo = (userId, newElo) => {
+  const safeElo = Math.max(0, Math.round(Number(newElo) || 0));
+  return usersCol().updateOne(
+    { user_id: Number(userId) },
+    { $set: { elo_rating: safeElo, updated_at: new Date() } }
+  );
+};
+
+const adjustUserElo = async (userId, delta) => {
+  const uid = Number(userId);
+  const safeDelta = Math.round(Number(delta) || 0);
+  const user = await getUserById(uid);
+  if (!user) return 0;
+
+  const nextElo = Math.max(0, (Number(user.elo_rating) || 0) + safeDelta);
+  await usersCol().updateOne(
+    { user_id: uid },
+    { $set: { elo_rating: nextElo, updated_at: new Date() } }
+  );
+  return nextElo;
+};
+
+const setUserFullStats = (userId, wins, losses, draws, elo) =>
+  usersCol().updateOne(
+    { user_id: Number(userId) },
+    {
+      $set: {
+        wins: Math.max(0, Math.round(Number(wins) || 0)),
+        losses: Math.max(0, Math.round(Number(losses) || 0)),
+        draws: Math.max(0, Math.round(Number(draws) || 0)),
+        elo_rating: Math.max(0, Math.round(Number(elo) || 0)),
+        updated_at: new Date()
       }
-      return { created: true, id: res.lastID };
-    });
-}
-
-function getUserReportCount(reportedUserId) {
-  return db
-    .get('SELECT COUNT(*) AS cnt FROM reports WHERE reported_user_id = ?', [reportedUserId])
-    .then(function (row) {
-      return row ? row.cnt : 0;
-    });
-}
-
-function getOpenReports(limit) {
-  return db.all(
-    'SELECT * FROM reports WHERE status = "OPEN" ORDER BY id ASC LIMIT ?',
-    [limit || 20]
+    }
   );
-}
 
-function getReportById(reportId) {
-  return db.get('SELECT * FROM reports WHERE id = ?', [reportId]);
-}
+const getAllActiveUserIds = async () => {
+  const rows = await usersCol()
+    .find({ is_banned: { $ne: 1 } }, { projection: { _id: 0, user_id: 1 } })
+    .toArray();
+  return rows.map((r) => r.user_id);
+};
 
-function resolveReport(reportId, status) {
-  return db.run('UPDATE reports SET status = ? WHERE id = ?', [status, reportId]);
-}
+const getUserStats = async (userId) => {
+  const uid = Number(userId);
+  const user = await usersCol().findOne({ user_id: uid });
+  if (!user) return null;
 
-function getAdminDashboardStats() {
-  return Promise.all([
-    db.get('SELECT COUNT(*) AS cnt FROM users'),
-    db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_banned = 1'),
-    db.get('SELECT COUNT(*) AS cnt FROM debate_sessions WHERE status != "ACTIVE"'),
-    db.get('SELECT COUNT(*) AS cnt FROM topics WHERE is_active = 1'),
-    db.get('SELECT COUNT(*) AS cnt FROM topic_suggestions WHERE status = "PENDING"'),
-    db.get('SELECT COUNT(*) AS cnt FROM reports WHERE status = "OPEN"'),
-    db.get("SELECT COUNT(*) AS cnt FROM users WHERE created_at >= datetime('now', '-1 day')"),
-    db.get("SELECT COUNT(*) AS cnt FROM debate_sessions WHERE status != 'ACTIVE' AND created_at >= datetime('now', '-1 day')")
-  ]).then(function (results) {
-    return {
-      totalUsers: results[0] ? results[0].cnt : 0,
-      bannedUsers: results[1] ? results[1].cnt : 0,
-      totalDebates: results[2] ? results[2].cnt : 0,
-      activeTopics: results[3] ? results[3].cnt : 0,
-      pendingSuggestions: results[4] ? results[4].cnt : 0,
-      openReports: results[5] ? results[5].cnt : 0,
-      newUsers24h: results[6] ? results[6].cnt : 0,
-      debates24h: results[7] ? results[7].cnt : 0
-    };
+  const higherCount = await usersCol().countDocuments({
+    $or: [
+      { elo_rating: { $gt: user.elo_rating } },
+      { elo_rating: user.elo_rating, wins: { $gt: user.wins } }
+    ]
   });
-}
 
-function getOrphanedActiveSessions() {
-  return db.all('SELECT * FROM debate_sessions WHERE status = "ACTIVE"');
-}
+  user.rank = higherCount + 1;
+  return user;
+};
 
-function markOrphanedSessionsClosed() {
-  return db.run(
-    'UPDATE debate_sessions SET status = "INTERRUPTED" WHERE status = "ACTIVE"'
+const getLeaderboard = (limit = 10) =>
+  usersCol()
+    .find(
+      { is_banned: { $ne: 1 } },
+      {
+        projection: {
+          _id: 0,
+          user_id: 1,
+          username: 1,
+          first_name: 1,
+          wins: 1,
+          losses: 1,
+          draws: 1,
+          elo_rating: 1
+        }
+      }
+    )
+    .sort({ elo_rating: -1, wins: -1, losses: 1 })
+    .limit(Number(limit) || 10)
+    .toArray();
+
+const updateUserStatsAfterDebate = async (userId, outcome, eloDelta) => {
+  const uid = Number(userId);
+  const winInc = outcome === 'WIN' ? 1 : 0;
+  const lossInc = outcome === 'LOSS' ? 1 : 0;
+  const drawInc = outcome === 'DRAW' ? 1 : 0;
+  const today = getTodayStr();
+
+  const row = await usersCol().findOne(
+    { user_id: uid },
+    { projection: { elo_rating: 1, daily_debates: 1, last_debate_date: 1 } }
   );
-}
+
+  const prevCount = row?.last_debate_date === today ? row.daily_debates || 0 : 0;
+  const nextCount = prevCount + 1;
+  const questCompletedNow = nextCount === config.DAILY_QUEST_TARGET;
+  const bonus = questCompletedNow ? config.DAILY_QUEST_BONUS_ELO : 0;
+  const currentElo = row?.elo_rating ?? config.STARTING_ELO;
+  const nextElo = Math.max(0, currentElo + eloDelta + bonus);
+
+  await usersCol().updateOne(
+    { user_id: uid },
+    {
+      $inc: { wins: winInc, losses: lossInc, draws: drawInc },
+      $set: {
+        elo_rating: nextElo,
+        daily_debates: nextCount,
+        last_debate_date: today,
+        updated_at: new Date()
+      }
+    }
+  );
+
+  return { questCompletedNow, dailyCount: nextCount };
+};
+
+const saveGroupDebate = (match, verdict) =>
+  groupDebatesCol().updateOne(
+    { match_id: match.matchId },
+    {
+      $set: {
+        match_id: match.matchId,
+        chat_id: match.chatId,
+        topic_title: match.topic.title,
+        for_players: match.forPlayers || [],
+        against_players: match.againstPlayers || [],
+        winner: verdict.winner || null,
+        for_score: typeof verdict.for_score === 'number' ? verdict.for_score : null,
+        against_score: typeof verdict.against_score === 'number' ? verdict.against_score : null,
+        verdict_summary: verdict.verdict_summary || null,
+        transcript: match.messages || [],
+        created_at: new Date()
+      }
+    },
+    { upsert: true }
+  );
+
+const getActiveTopics = () =>
+  topicsCol()
+    .find({ is_active: 1 }, { projection: { _id: 0, id: 1, title: 1, category: 1 } })
+    .sort({ id: 1 })
+    .toArray();
+
+const getAllTopics = () =>
+  topicsCol()
+    .find({}, { projection: { _id: 0, id: 1, title: 1, category: 1, is_active: 1 } })
+    .sort({ id: 1 })
+    .toArray();
+
+const addTopic = async (title, category = 'Admin') => {
+  const existing = await topicsCol().findOne({ title });
+  if (existing) return { changes: 0 };
+
+  const id = await db.getNextSequence('topics');
+  try {
+    await topicsCol().insertOne({
+      id,
+      title,
+      category,
+      is_active: 1,
+      created_at: new Date()
+    });
+    return { changes: 1, lastID: id };
+  } catch (err) {
+    if (err?.code === 11000) return { changes: 0 };
+    throw err;
+  }
+};
+
+const updateTopicTitle = (topicId, newTitle) =>
+  topicsCol().updateOne({ id: Number(topicId) }, { $set: { title: newTitle } });
+
+const deleteTopic = (topicId) => topicsCol().deleteOne({ id: Number(topicId) });
+
+const toggleTopicActive = async (topicId) => {
+  const id = Number(topicId);
+  const row = await topicsCol().findOne({ id }, { projection: { id: 1, is_active: 1 } });
+  if (!row) return null;
+  const nextState = row.is_active ? 0 : 1;
+  await topicsCol().updateOne({ id }, { $set: { is_active: nextState } });
+  return nextState;
+};
+
+const getTopicById = (topicId) =>
+  topicsCol().findOne(
+    { id: Number(topicId) },
+    { projection: { _id: 0, id: 1, title: 1, category: 1, is_active: 1 } }
+  );
+
+const createTopicSuggestion = async (userId, title) => {
+  const id = await db.getNextSequence('topic_suggestions');
+  await suggestionsCol().insertOne({
+    id,
+    user_id: Number(userId),
+    title,
+    status: 'PENDING',
+    created_at: new Date()
+  });
+  return { lastID: id };
+};
+
+const getPendingTopicSuggestions = (limit = 20) =>
+  suggestionsCol()
+    .find(
+      { status: 'PENDING' },
+      { projection: { _id: 0, id: 1, user_id: 1, title: 1, created_at: 1 } }
+    )
+    .sort({ id: 1 })
+    .limit(Number(limit) || 20)
+    .toArray();
+
+const approveTopicSuggestion = async (suggestionId) => {
+  const id = Number(suggestionId);
+  const sug = await suggestionsCol().findOne({ id, status: 'PENDING' });
+  if (!sug) return null;
+
+  await addTopic(sug.title, 'Taklif');
+  await suggestionsCol().updateOne({ id }, { $set: { status: 'APPROVED' } });
+  return sug;
+};
+
+const rejectTopicSuggestion = async (suggestionId) => {
+  const id = Number(suggestionId);
+  const sug = await suggestionsCol().findOne({ id, status: 'PENDING' });
+  if (!sug) return null;
+  await suggestionsCol().updateOne({ id }, { $set: { status: 'REJECTED' } });
+  return sug;
+};
+
+const createDebateSession = (session) =>
+  sessionsCol().insertOne({
+    session_id: session.sessionId,
+    topic_id: session.topic.id,
+    topic_title: session.topic.title,
+    user_for_id: Number(session.userForId),
+    user_against_id: Number(session.userAgainstId),
+    status: 'ACTIVE',
+    winner: null,
+    for_score: null,
+    against_score: null,
+    for_feedback: null,
+    against_feedback: null,
+    verdict_summary: null,
+    transcript_json: null,
+    start_time: session.startTime,
+    end_time: session.endTime,
+    created_at: new Date()
+  });
+
+const completeDebateSession = (sessionId, status, verdict, messages) =>
+  sessionsCol().updateOne(
+    { session_id: sessionId },
+    {
+      $set: {
+        status,
+        winner: verdict.winner || null,
+        for_score: typeof verdict.for_score === 'number' ? verdict.for_score : null,
+        against_score: typeof verdict.against_score === 'number' ? verdict.against_score : null,
+        for_feedback: verdict.for_feedback || null,
+        against_feedback: verdict.against_feedback || null,
+        verdict_summary: verdict.verdict_summary || null,
+        transcript_json: JSON.stringify(messages || [])
+      }
+    }
+  );
+
+const getUserDebateHistory = (userId, limit = 5) => {
+  const uid = Number(userId);
+  return sessionsCol()
+    .find(
+      {
+        $or: [{ user_for_id: uid }, { user_against_id: uid }],
+        status: { $nin: ['ACTIVE', 'INTERRUPTED'] }
+      },
+      {
+        projection: {
+          _id: 0,
+          session_id: 1,
+          topic_title: 1,
+          user_for_id: 1,
+          user_against_id: 1,
+          status: 1,
+          winner: 1,
+          for_score: 1,
+          against_score: 1,
+          for_feedback: 1,
+          against_feedback: 1,
+          verdict_summary: 1,
+          created_at: 1
+        }
+      }
+    )
+    .sort({ created_at: -1 })
+    .limit(Number(limit) || 5)
+    .toArray();
+};
+
+const getDebateSessionById = (sessionId) =>
+  sessionsCol().findOne({ session_id: sessionId }, { projection: { _id: 0 } });
+
+const createReport = async (sessionId, reporterId, reportedUserId, excerpt) => {
+  const repId = Number(reporterId);
+  const existing = await reportsCol().findOne({ session_id: sessionId, reporter_id: repId });
+  if (existing) return { created: false, id: null };
+
+  const id = await db.getNextSequence('reports');
+  try {
+    await reportsCol().insertOne({
+      id,
+      session_id: sessionId,
+      reporter_id: repId,
+      reported_user_id: Number(reportedUserId),
+      excerpt: excerpt || '',
+      status: 'OPEN',
+      created_at: new Date()
+    });
+    return { created: true, id };
+  } catch (err) {
+    if (err?.code === 11000) return { created: false, id: null };
+    throw err;
+  }
+};
+
+const getUserReportCount = (reportedUserId) =>
+  reportsCol().countDocuments({ reported_user_id: Number(reportedUserId) });
+
+const getOpenReports = (limit = 20) =>
+  reportsCol()
+    .find({ status: 'OPEN' }, { projection: { _id: 0 } })
+    .sort({ id: 1 })
+    .limit(Number(limit) || 20)
+    .toArray();
+
+const getReportById = (reportId) =>
+  reportsCol().findOne({ id: Number(reportId) }, { projection: { _id: 0 } });
+
+const resolveReport = (reportId, status) =>
+  reportsCol().updateOne({ id: Number(reportId) }, { $set: { status } });
+
+const getAdminDashboardStats = async () => {
+  const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+  const [
+    totalUsers,
+    bannedUsers,
+    totalDebates,
+    activeTopics,
+    pendingSuggestions,
+    openReports,
+    newUsers24h,
+    debates24h
+  ] = await Promise.all([
+    usersCol().countDocuments(),
+    usersCol().countDocuments({ is_banned: 1 }),
+    sessionsCol().countDocuments({ status: { $ne: 'ACTIVE' } }),
+    topicsCol().countDocuments({ is_active: 1 }),
+    suggestionsCol().countDocuments({ status: 'PENDING' }),
+    reportsCol().countDocuments({ status: 'OPEN' }),
+    usersCol().countDocuments({ created_at: { $gte: since24h } }),
+    sessionsCol().countDocuments({ status: { $ne: 'ACTIVE' }, created_at: { $gte: since24h } })
+  ]);
+
+  return {
+    totalUsers,
+    bannedUsers,
+    totalDebates,
+    activeTopics,
+    pendingSuggestions,
+    openReports,
+    newUsers24h,
+    debates24h
+  };
+};
+
+const getOrphanedActiveSessions = () =>
+  sessionsCol()
+    .find({ status: 'ACTIVE' }, { projection: { _id: 0 } })
+    .toArray();
+
+const markOrphanedSessionsClosed = () =>
+  sessionsCol().updateMany({ status: 'ACTIVE' }, { $set: { status: 'INTERRUPTED' } });
 
 module.exports = {
-  registerOrGetUser: registerOrGetUser,
-  getUserById: getUserById,
-  getUsersPaginated: getUsersPaginated,
-  getTotalUserCount: getTotalUserCount,
-  isUserBanned: isUserBanned,
-  banUser: banUser,
-  unbanUser: unbanUser,
-  getBannedUsers: getBannedUsers,
-  setUserElo: setUserElo,
-  adjustUserElo: adjustUserElo,
-  setUserFullStats: setUserFullStats,
-  getAllActiveUserIds: getAllActiveUserIds,
-  getUserStats: getUserStats,
-  getLeaderboard: getLeaderboard,
-  updateUserStatsAfterDebate: updateUserStatsAfterDebate,
-  saveGroupDebate: saveGroupDebate,
-  getActiveTopics: getActiveTopics,
-  getAllTopics: getAllTopics,
-  addTopic: addTopic,
-  updateTopicTitle: updateTopicTitle,
-  deleteTopic: deleteTopic,
-  toggleTopicActive: toggleTopicActive,
-  getTopicById: getTopicById,
-  createTopicSuggestion: createTopicSuggestion,
-  getPendingTopicSuggestions: getPendingTopicSuggestions,
-  approveTopicSuggestion: approveTopicSuggestion,
-  rejectTopicSuggestion: rejectTopicSuggestion,
-  createDebateSession: createDebateSession,
-  completeDebateSession: completeDebateSession,
-  getUserDebateHistory: getUserDebateHistory,
-  getDebateSessionById: getDebateSessionById,
-  createReport: createReport,
-  getUserReportCount: getUserReportCount,
-  getOpenReports: getOpenReports,
-  getReportById: getReportById,
-  resolveReport: resolveReport,
-  getAdminDashboardStats: getAdminDashboardStats,
-  getOrphanedActiveSessions: getOrphanedActiveSessions,
-  markOrphanedSessionsClosed: markOrphanedSessionsClosed
+  registerOrGetUser,
+  getUserById,
+  getUsersPaginated,
+  getTotalUserCount,
+  isUserBanned,
+  banUser,
+  unbanUser,
+  getBannedUsers,
+  setUserElo,
+  adjustUserElo,
+  setUserFullStats,
+  getAllActiveUserIds,
+  getUserStats,
+  getLeaderboard,
+  updateUserStatsAfterDebate,
+  saveGroupDebate,
+  getActiveTopics,
+  getAllTopics,
+  addTopic,
+  updateTopicTitle,
+  deleteTopic,
+  toggleTopicActive,
+  getTopicById,
+  createTopicSuggestion,
+  getPendingTopicSuggestions,
+  approveTopicSuggestion,
+  rejectTopicSuggestion,
+  createDebateSession,
+  completeDebateSession,
+  getUserDebateHistory,
+  getDebateSessionById,
+  createReport,
+  getUserReportCount,
+  getOpenReports,
+  getReportById,
+  resolveReport,
+  getAdminDashboardStats,
+  getOrphanedActiveSessions,
+  markOrphanedSessionsClosed
 };

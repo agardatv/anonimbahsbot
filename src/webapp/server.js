@@ -1,93 +1,81 @@
 'use strict';
 
-var http = require('http');
-var path = require('path');
-var express = require('express');
-var WebSocket = require('ws');
-var config = require('../config');
-var telegramAuth = require('../utils/telegramAuth');
-var groupMatchManager = require('../services/groupMatchManager');
-var logger = require('../utils/logger');
+const http = require('http');
+const path = require('path');
+const express = require('express');
+const { WebSocketServer, WebSocket } = require('ws');
+const config = require('../config');
+const telegramAuth = require('../utils/telegramAuth');
+const groupMatchManager = require('../services/groupMatchManager');
+const logger = require('../utils/logger');
 
-// Maps matchId -> Set<wsClient>
-var matchRooms = {};
+const matchRooms = new Map();
 
-var WS_RATE_WINDOW_MS = 5000;
-var WS_MAX_MESSAGES_PER_WINDOW = 25;
+const WS_RATE_WINDOW_MS = 5000;
+const WS_MAX_MESSAGES_PER_WINDOW = 25;
 
-function isLoopbackAddress(addr) {
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-}
+const isLoopbackAddress = (addr) =>
+  addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 
-function addClientToRoom(matchId, ws) {
-  if (!matchRooms[matchId]) {
-    matchRooms[matchId] = new Set();
+const addClientToRoom = (matchId, ws) => {
+  if (!matchRooms.has(matchId)) {
+    matchRooms.set(matchId, new Set());
   }
-  matchRooms[matchId].add(ws);
-}
+  matchRooms.get(matchId).add(ws);
+};
 
-function removeClientFromRoom(ws) {
-  if (!ws.matchId || !matchRooms[ws.matchId]) {
-    return;
+const removeClientFromRoom = (ws) => {
+  if (!ws.matchId || !matchRooms.has(ws.matchId)) return;
+  const room = matchRooms.get(ws.matchId);
+  room.delete(ws);
+  if (room.size === 0) {
+    matchRooms.delete(ws.matchId);
   }
-  matchRooms[ws.matchId].delete(ws);
-  if (matchRooms[ws.matchId].size === 0) {
-    delete matchRooms[ws.matchId];
-  }
-}
+};
 
-function sendJson(ws, type, payload) {
+const sendJson = (ws, type, payload) => {
   if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: type, payload: payload }));
+    ws.send(JSON.stringify({ type, payload }));
   }
-}
+};
 
-function broadcastToMatch(matchId, type, payload) {
-  var room = matchRooms[matchId];
-  if (!room) {
-    return;
-  }
-  room.forEach(function (client) {
+const broadcastToMatch = (matchId, type, payload) => {
+  const room = matchRooms.get(matchId);
+  if (!room) return;
+  for (const client of room) {
     sendJson(client, type, payload);
-  });
-}
-
-function broadcastToTeam(matchId, team, type, payload, excludeUserId) {
-  var room = matchRooms[matchId];
-  if (!room) {
-    return;
   }
-  room.forEach(function (client) {
+};
+
+const broadcastToTeam = (matchId, team, type, payload, excludeUserId) => {
+  const room = matchRooms.get(matchId);
+  if (!room) return;
+  for (const client of room) {
     if (
       client.team === team &&
       (excludeUserId === undefined || Number(client.userId) !== Number(excludeUserId))
     ) {
       sendJson(client, type, payload);
     }
-  });
-}
-
-function findTeamClient(matchId, team, targetUserId) {
-  var room = matchRooms[matchId];
-  if (!room) {
-    return null;
   }
-  var found = null;
-  room.forEach(function (client) {
+};
+
+const findTeamClient = (matchId, team, targetUserId) => {
+  const room = matchRooms.get(matchId);
+  if (!room) return null;
+  for (const client of room) {
     if (client.team === team && Number(client.userId) === Number(targetUserId)) {
-      found = client;
+      return client;
     }
-  });
-  return found;
-}
-
-function getTeamVoicePeers(matchId, team, excludeUserId) {
-  var room = matchRooms[matchId];
-  var peers = [];
-  if (!room) {
-    return peers;
   }
-  room.forEach(function (client) {
+  return null;
+};
+
+const getTeamVoicePeers = (matchId, team, excludeUserId) => {
+  const room = matchRooms.get(matchId);
+  if (!room) return [];
+  const peers = [];
+  for (const client of room) {
     if (
       client.team === team &&
       client.voiceActive &&
@@ -99,31 +87,29 @@ function getTeamVoicePeers(matchId, team, excludeUserId) {
         muted: Boolean(client.voiceMuted)
       });
     }
-  });
+  }
   return peers;
-}
+};
 
-function isValidSdp(sdp) {
-  return (
+const isValidSdp = (sdp) =>
+  Boolean(
     sdp &&
-    typeof sdp === 'object' &&
-    typeof sdp.type === 'string' &&
-    typeof sdp.sdp === 'string' &&
-    sdp.sdp.length <= 12000
+      typeof sdp === 'object' &&
+      typeof sdp.type === 'string' &&
+      typeof sdp.sdp === 'string' &&
+      sdp.sdp.length <= 12000
   );
-}
 
-function isValidCandidate(candidate) {
-  return (
+const isValidCandidate = (candidate) =>
+  Boolean(
     candidate &&
-    typeof candidate === 'object' &&
-    typeof candidate.candidate === 'string' &&
-    candidate.candidate.length <= 2000
+      typeof candidate === 'object' &&
+      typeof candidate.candidate === 'string' &&
+      candidate.candidate.length <= 2000
   );
-}
 
-function checkWsRateLimit(ws) {
-  var now = Date.now();
+const checkWsRateLimit = (ws) => {
+  const now = Date.now();
   if (!ws.rateWindowStart || now - ws.rateWindowStart > WS_RATE_WINDOW_MS) {
     ws.rateWindowStart = now;
     ws.rateMsgCount = 1;
@@ -131,14 +117,13 @@ function checkWsRateLimit(ws) {
   }
   ws.rateMsgCount += 1;
   return ws.rateMsgCount <= WS_MAX_MESSAGES_PER_WINDOW;
-}
+};
 
-function startWebAppServer() {
-  var app = express();
+const startWebAppServer = () => {
+  const app = express();
   app.disable('x-powered-by');
 
-  // Security headers
-  app.use(function (req, res, next) {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -149,88 +134,85 @@ function startWebAppServer() {
     next();
   });
 
-  var publicDir = path.join(__dirname, '..', '..', 'public');
+  const publicDir = path.join(__dirname, '..', '..', 'public');
   app.use(express.static(publicDir));
 
-  app.get('/health', function (req, res) {
-    res.json({ ok: true, devMode: config.DEV_MODE });
+  app.get('/health', (req, res) => {
+    res.json({ ok: true, devMode: config.DEV_MODE, node: process.version });
   });
 
-  app.get('/api/ice-config', function (req, res) {
-    var iceServers = [
+  app.get('/api/ice-config', (req, res) => {
+    const iceServers = [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' }
     ];
     if (config.TURN_URL) {
-      var turnEntry = { urls: config.TURN_URL };
-      if (config.TURN_USERNAME) {
-        turnEntry.username = config.TURN_USERNAME;
-      }
-      if (config.TURN_CREDENTIAL) {
-        turnEntry.credential = config.TURN_CREDENTIAL;
-      }
+      const turnEntry = { urls: config.TURN_URL };
+      if (config.TURN_USERNAME) turnEntry.username = config.TURN_USERNAME;
+      if (config.TURN_CREDENTIAL) turnEntry.credential = config.TURN_CREDENTIAL;
       iceServers.push(turnEntry);
     }
-    res.json({ iceServers: iceServers });
+    res.json({ iceServers });
   });
 
-  var server = http.createServer(app);
-  var wss = new WebSocket.Server({
-    server: server,
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({
+    server,
     path: '/ws',
     maxPayload: 16384
   });
 
-  groupMatchManager.setWsBroadcaster(function (matchId, eventName, payload) {
+  groupMatchManager.setWsBroadcaster((matchId, eventName, payload) => {
     broadcastToMatch(matchId, eventName, payload);
   });
 
-  wss.on('connection', function (ws, req) {
+  wss.on('connection', (ws, req) => {
     ws.authenticated = false;
     ws.voiceActive = false;
     ws.voiceMuted = false;
-    ws.clientIp = (req && req.socket && req.socket.remoteAddress) || '';
+    ws.clientIp = req?.socket?.remoteAddress || '';
 
-    ws.on('message', function (raw) {
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) return;
+
       if (!checkWsRateLimit(ws)) {
-        logger.security('WS rate limit exceeded from ' + ws.clientIp);
+        logger.security(`WS rate limit exceeded from ${ws.clientIp}`);
         return sendJson(ws, 'warn_msg', {
-          message: 'Juda ko\'p so\'rov yuborildi. Biroz kuting.'
+          message: "Juda ko'p so'rov yuborildi. Biroz kuting."
         });
       }
 
-      var data;
+      let data;
       try {
-        data = JSON.parse(raw);
-      } catch (e) {
+        data = JSON.parse(raw.toString('utf8'));
+      } catch {
         return;
       }
 
-      if (!data || typeof data.type !== 'string') {
-        return;
-      }
+      if (!data || typeof data.type !== 'string') return;
 
       if (data.type === 'auth') {
-        var userId = null;
-        var userName = 'Bahschi';
-        var matchId = typeof data.matchId === 'string' ? data.matchId : '';
+        let userId = null;
+        let userName = 'Bahschi';
+        let matchId = typeof data.matchId === 'string' ? data.matchId : '';
 
         if (data.initData) {
-          var authRes = telegramAuth.verifyTelegramInitData(data.initData, config.BOT_TOKEN);
+          const authRes = telegramAuth.verifyTelegramInitData(data.initData, config.BOT_TOKEN);
           if (!authRes.valid) {
-            logger.security('Failed Telegram initData auth from ' + ws.clientIp + ' (' + authRes.reason + ')');
+            logger.security(`Failed Telegram initData auth from ${ws.clientIp} (${authRes.reason})`);
             return sendJson(ws, 'error_msg', {
-              message: 'Telegram autentifikatsiyasidan o\'tib bo\'lmadi. Iltimos, Mini Appni Telegram ichidan oching.'
+              message:
+                "Telegram autentifikatsiyasidan o'tib bo'lmadi. Iltimos, Mini Appni Telegram ichidan oching."
             });
           }
           userId = Number(authRes.user.id);
           userName = authRes.user.first_name || 'Bahschi';
-          if (!matchId && authRes.startParam && authRes.startParam.indexOf('match_') === 0) {
+          if (!matchId && authRes.startParam?.startsWith('match_')) {
             matchId = authRes.startParam.slice(6);
           }
         } else if (config.DEV_MODE && data.devUserId) {
           if (!isLoopbackAddress(ws.clientIp)) {
-            logger.security('Blocked non-loopback DEV_MODE auth attempt from ' + ws.clientIp);
+            logger.security(`Blocked non-loopback DEV_MODE auth attempt from ${ws.clientIp}`);
             return sendJson(ws, 'error_msg', {
               message: 'DEV_MODE faqat localhost (127.0.0.1) dan ruxsat etilgan.'
             });
@@ -239,27 +221,26 @@ function startWebAppServer() {
           userName = typeof data.devName === 'string' ? data.devName.slice(0, 64) : 'DevUser';
         } else {
           return sendJson(ws, 'error_msg', {
-            message: 'Telegram autentifikatsiyasi talab qilinadi (yoki localhost DEV_MODE uchun ?devUserId= kiriting).'
+            message:
+              'Telegram autentifikatsiyasi talab qilinadi (yoki localhost DEV_MODE uchun ?devUserId= kiriting).'
           });
         }
 
         if (!matchId || !/^[a-f0-9]+$/.test(matchId)) {
-          return sendJson(ws, 'error_msg', {
-            message: 'Noto\'g\'ri bahs identifikatori.'
-          });
+          return sendJson(ws, 'error_msg', { message: "Noto'g'ri bahs identifikatori." });
         }
 
-        var match = groupMatchManager.getMatch(matchId);
+        const match = groupMatchManager.getMatch(matchId);
         if (!match) {
           return sendJson(ws, 'error_msg', {
             message: 'Bahs topilmadi yoki allaqachon yakunlangan.'
           });
         }
 
-        var team = groupMatchManager.getPlayerTeamInMatch(match, userId);
+        const team = groupMatchManager.getPlayerTeamInMatch(match, userId);
         if (!team) {
           return sendJson(ws, 'error_msg', {
-            message: 'Siz bu guruh bahsi ishtirokchisi emassiz (ID: ' + userId + ').'
+            message: `Siz bu guruh bahsi ishtirokchisi emassiz (ID: ${userId}).`
           });
         }
 
@@ -288,17 +269,17 @@ function startWebAppServer() {
       }
 
       if (!ws.authenticated) {
-        return sendJson(ws, 'error_msg', { message: 'Avval autentifikatsiyadan o\'ting.' });
+        return sendJson(ws, 'error_msg', { message: "Avval autentifikatsiyadan o'ting." });
       }
 
       if (data.type === 'send_message') {
-        var msgRes = groupMatchManager.addMatchMessage(ws.matchId, ws.userId, data.text);
+        const msgRes = groupMatchManager.addMatchMessage(ws.matchId, ws.userId, data.text);
         if (!msgRes.ok) {
-          var errMap = {
+          const errMap = {
             MATCH_LOCKED: 'Bahs vaqti tugagan.',
             TOO_LONG: 'Xabar juda uzun (maks. 500 belgi).',
             LINK_BLOCKED: 'Havolalar yuborish taqiqlangan!',
-            PROFANITY_BLOCKED: 'Haqoratli so\'zlar taqiqlanadi!',
+            PROFANITY_BLOCKED: "Haqoratli so'zlar taqiqlanadi!",
             RATE_LIMITED: 'Juda tez yozmoqdasiz! 2 soniya kuting.'
           };
           return sendJson(ws, 'warn_msg', {
@@ -308,11 +289,10 @@ function startWebAppServer() {
         return;
       }
 
-      // Team-Only Voice Chat Signaling (strictly isolated per matchId + team)
       if (data.type === 'voice_join') {
         ws.voiceActive = true;
         ws.voiceMuted = false;
-        var existingPeers = getTeamVoicePeers(ws.matchId, ws.team, ws.userId);
+        const existingPeers = getTeamVoicePeers(ws.matchId, ws.team, ws.userId);
         sendJson(ws, 'voice_peers', { peers: existingPeers });
         broadcastToTeam(
           ws.matchId,
@@ -353,10 +333,8 @@ function startWebAppServer() {
         data.type === 'webrtc_answer' ||
         data.type === 'webrtc_ice'
       ) {
-        var targetId = Number(data.targetUserId);
-        if (!isFinite(targetId) || targetId === ws.userId) {
-          return;
-        }
+        const targetId = Number(data.targetUserId);
+        if (!Number.isFinite(targetId) || targetId === ws.userId) return;
         if ((data.type === 'webrtc_offer' || data.type === 'webrtc_answer') && !isValidSdp(data.sdp)) {
           return;
         }
@@ -364,7 +342,7 @@ function startWebAppServer() {
           return;
         }
 
-        var targetClient = findTeamClient(ws.matchId, ws.team, targetId);
+        const targetClient = findTeamClient(ws.matchId, ws.team, targetId);
         if (targetClient) {
           sendJson(targetClient, data.type, {
             fromUserId: ws.userId,
@@ -376,7 +354,7 @@ function startWebAppServer() {
       }
     });
 
-    ws.on('close', function () {
+    ws.on('close', () => {
       if (ws.authenticated && ws.voiceActive) {
         broadcastToTeam(
           ws.matchId,
@@ -390,14 +368,14 @@ function startWebAppServer() {
     });
   });
 
-  return new Promise(function (resolve) {
-    server.listen(config.WEBAPP_PORT, function () {
-      logger.info('Mini App & Voice Signaling server ishga tushdi: ' + config.WEBAPP_URL);
-      resolve({ app: app, server: server, wss: wss });
+  return new Promise((resolve) => {
+    server.listen(config.WEBAPP_PORT, () => {
+      logger.info(`Mini App & Voice Signaling server ishga tushdi: ${config.WEBAPP_URL}`);
+      resolve({ app, server, wss });
     });
   });
-}
+};
 
 module.exports = {
-  startWebAppServer: startWebAppServer
+  startWebAppServer
 };

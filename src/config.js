@@ -2,33 +2,23 @@
 
 require('dotenv').config();
 
-function getEnv(name, fallback) {
-  var val = process.env[name];
-  if (val !== undefined && val !== '') {
-    return val;
-  }
-  return fallback;
-}
+const getEnv = (name, fallback) => {
+  const val = process.env[name];
+  return val !== undefined && val !== '' ? val : fallback;
+};
 
-function parseAdminIds(raw) {
-  if (!raw) {
-    return [];
-  }
-  var parts = String(raw).split(',');
-  var ids = [];
-  for (var i = 0; i < parts.length; i++) {
-    var num = Number(parts[i].trim());
-    if (!isNaN(num) && num > 0) {
-      ids.push(num);
-    }
-  }
-  return ids;
-}
+const parseAdminIds = (raw) => {
+  if (!raw) return [];
+  return String(raw)
+    .split(',')
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+};
 
-var webAppUrl = getEnv('WEBAPP_URL', 'http://localhost:3000').replace(/\/+$/, '');
-var devModeEnv = getEnv('DEV_MODE', '').toLowerCase();
-var isLocalhost =
-  webAppUrl.indexOf('http://localhost') === 0 || webAppUrl.indexOf('http://127.0.0.1') === 0;
+const webAppUrl = getEnv('WEBAPP_URL', 'http://localhost:3000').replace(/\/+$/, '');
+const devModeEnv = getEnv('DEV_MODE', '').toLowerCase();
+const isLocalhost =
+  webAppUrl.startsWith('http://localhost') || webAppUrl.startsWith('http://127.0.0.1');
 
 module.exports = {
   BOT_TOKEN: getEnv('BOT_TOKEN', ''),
@@ -39,9 +29,15 @@ module.exports = {
   HIGHLIGHT_CHANNEL_ID: getEnv('HIGHLIGHT_CHANNEL_ID', ''),
   WEBAPP_PORT: Number(getEnv('WEBAPP_PORT', '3000')) || 3000,
   WEBAPP_URL: webAppUrl,
-  IS_HTTPS_WEBAPP: webAppUrl.indexOf('https://') === 0,
+  IS_HTTPS_WEBAPP: webAppUrl.startsWith('https://'),
   DEV_MODE: devModeEnv === 'true' || (devModeEnv === '' && isLocalhost),
-  DATABASE_URL: getEnv('DATABASE_URL', './data/debate.db'),
+
+  // MongoDB Configuration
+  MONGODB_URI: getEnv(
+    'MONGODB_URI',
+    getEnv('DATABASE_URL', 'mongodb://127.0.0.1:27017/anonim_bahs_arenasi')
+  ),
+  MONGODB_DB_NAME: getEnv('MONGODB_DB_NAME', ''),
 
   // Optional TURN Server for WebRTC
   TURN_URL: getEnv('TURN_URL', ''),
